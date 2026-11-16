@@ -98,7 +98,8 @@ active_runs() {
   local body
   body="$(curl -s -m 20 -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/v1/agent-runs")" || { echo '?'; return; }
   [[ "$body" == *'"items"'* ]] || { echo '?'; return; }
-  grep -oE '"state":"(running|queued)"' <<<"$body" | wc -l | tr -d ' '
+  # (grep exits 1 when nothing matches; under pipefail that would end the script)
+  { grep -oE '"state":"(running|queued)"' <<<"$body" || true; } | wc -l | tr -d ' '
 }
 
 compose() { (cd "$PROD/docker" && docker compose "$@"); }
