@@ -7,11 +7,14 @@
  * So here we go from the text to the entities (registry names and aliases),
  * and from the entities to a small, ranked set of facts:
  *
+ *   0. who — entries of the user's circle the task names by name or by role
+ *      ("повар"): who it is and where the conversation with them lives;
  *   1. confirmed — what the user stated or confirmed; always included, and the
  *      agent is told to treat it as true;
  *   2. inferred — extracted from captured conversations; a hint to verify;
  *   3. a few recent captured messages on the subject.
  */
+import { circleLine, type CircleEntry } from './circle'
 import type { MemoryStore } from './store'
 import type { Fact } from './types'
 
@@ -21,9 +24,19 @@ export interface KnownEntity {
   type: string
   aliases: string[]
   mentionCount: number
+  /** Words the text may name the entity by that are not its name (a role). They match, but no facts are filed under them. */
+  matchOnly?: string[]
 }
 
+/** The type circle entries take among the entities. */
+export const CIRCLE_TYPE = 'circle'
+
+export const circleEntities = (entries: CircleEntry[]): KnownEntity[] =>
+  entries.map((e) => ({ slug: e.slug, name: e.name, type: CIRCLE_TYPE, aliases: e.aliases, mentionCount: 0, matchOnly: e.keywords }))
+
 export interface TaskContext {
+  /** Circle entries the task names, with the word that matched. */
+  who: Array<{ entry: CircleEntry; matched: string }>
   entities: Array<{ slug: string; name: string; type: string }>
   /** Confirmed by the user and tied to none of the entities: general rules. */
   general: Fact[]
@@ -37,8 +50,14 @@ export interface TaskContextDeps {
   store: MemoryStore
   /** Entities the registry knows; empty when the entity layer is off. */
   entities: () => KnownEntity[]
+  /** The user's circle; its entries outrank registry entities of the same name. */
+  circle?: () => CircleEntry[]
   /** Recent captured messages about the text; optional and allowed to fail. */
-  searchEvents?: (query: string, limit: number, withinDays: number) => Promise<Array<{ ts: string; source: string; body: string }>>
+  searchEvents?: (
+    query: string,
+    limit: number,
+    withinDays: number
+  ) => Promise<Array<{ ts: string; source: string; body: string; meta?: Record<string, unknown> | null }>>
   now?: () => Date
 }
 
@@ -73,7 +92,7 @@ function inflected(name: string, words: string[]): boolean {
   return words.some((w) => w.startsWith(stem) && Math.abs(w.length - name.length) <= 2)
 }
 
-const TYPE_WEIGHT: Record<string, number> = { project: 3, organization: 3, person: 2, topic: 1, technology: 0, hobby: 0 }
+const TYPE_WEIGHT: Record<string, number> = { [CIRCLE_TYPE]: 5, project: 3, organization: 3, person: 2, topic: 1, technology: 0, hobby: 0 }
 
 /**
  * Entities the text names: a name or alias must appear as whole words. Short
@@ -87,7 +106,7 @@ export function entitiesInText(text: string, known: KnownEntity[]): Array<KnownE
   for (const entity of known) {
     const minLen = entity.type === 'technology' || entity.type === 'hobby' ? 5 : 3
     let best = ''
-    for (const variant of [entity.name, ...entity.aliases, entity.slug.replace(/-/g, ' ')]) {
+    for (const variant of [entity.name, ...entity.aliases, ...(entity.matchOnly ?? []), entity.slug.replace(/-/g, ' ')]) {
       const needle = normalize(variant)
       if (needle.trim().length < minLen || needle.trim().length <= best.length) continue
       if (hay.includes(needle) || inflected(needle.trim(), words)) best = needle.trim()
@@ -149,7 +168,9 @@ export class TaskContextAssembler {
   async assemble(text: string): Promise<TaskContext> {
     const store = this.deps.store
     const now = (this.deps.now ?? (() => new Date()))()
-    const known = this.deps.entities()
+    const circle = this.deps.circle?.() ?? []
+    const circleSlugs = new Set(circle.map((e) => e.slug))
+    const known = [...circleEntities(circle), ...this.deps.entities().filter((e) => !circleSlugs.has(e.slug))]
     // A fact the user saved may name something the registry has never seen.
     const knownSlugs = new Set(known.map((e) => e.slug))
     const extra: KnownEntity[] = store
@@ -189,7 +210,14 @@ export class TaskContextAssembler {
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 6000)),
         ])
         // Screen captures are OCR noise in a prompt; conversations and notes are what helps.
-        events = hits.filter((e) => e.source !== 'screen').slice(0, MAX_EVENTS).map((e) => ({ ts: e.ts, source: e.source, excerpt: e.body.replace(/\s+/g, ' ').slice(0, 260) }))
+        events = hits
+          .filter((e) => e.source !== 'screen')
+          .slice(0, MAX_EVENTS)
+          .map((e) => {
+            // Which chat a message is from tells more than the channel it came through.
+            const chat = typeof e.meta?.chatTitle === 'string' ? e.meta.chatTitle.trim().slice(0, 60) : ''
+            return { ts: e.ts, source: chat ? `${e.source} «${chat}»` : e.source, excerpt: e.body.replace(/\s+/g, ' ').slice(0, 260) }
+          })
       } catch {
         events = [] // the block is still useful without recent messages
       }
@@ -197,8 +225,10 @@ export class TaskContextAssembler {
 
     const seen = new Set<number>()
     const unique = (facts: Fact[]) => facts.filter((f) => !seen.has(f.id) && seen.add(f.id))
+    const bySlug = new Map(circle.map((e) => [e.slug, e]))
     return {
-      entities: entities.map(({ slug, name, type }) => ({ slug, name, type })),
+      who: entities.flatMap((e) => (e.type === CIRCLE_TYPE && bySlug.has(e.slug) ? [{ entry: bySlug.get(e.slug)!, matched: e.matched }] : [])),
+      entities: entities.filter((e) => e.type !== CIRCLE_TYPE).map(({ slug, name, type }) => ({ slug, name, type })),
       general: unique(general),
       confirmed: unique(confirmed),
       inferred: unique(inferred).slice(0, MAX_INFERRED),
@@ -212,9 +242,15 @@ const day = (iso: string): string => iso.slice(0, 10)
 /** The block as the agent reads it. Empty string when memory has nothing to say. */
 export function renderTaskContext(ctx: TaskContext): string {
   const lines: string[] = []
+  if (ctx.who.length) {
+    lines.push(
+      '## Кто это — из карты «Кто есть кто»',
+      ...ctx.who.map(({ entry, matched }) => `- «${matched}» в задаче — это ${circleLine(entry)}.${entry.note ? ` ${entry.note}` : ''}`)
+    )
+  }
   const confirmed = [...ctx.confirmed, ...ctx.general]
   if (confirmed.length) {
-    lines.push('## Подтверждено пользователем — считай это верным', ...confirmed.map((f) => `- ${f.statement}${f.entitySlug ? ` [${f.entitySlug}]` : ''}`))
+    lines.push(...(lines.length ? [''] : []), '## Подтверждено пользователем — считай это верным', ...confirmed.map((f) => `- ${f.statement}${f.entitySlug ? ` [${f.entitySlug}]` : ''}`))
   }
   if (ctx.inferred.length) {
     lines.push(

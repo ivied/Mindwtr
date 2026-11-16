@@ -15,6 +15,7 @@
 import { offThreadAll } from '../context-store/offthread'
 import type { Database } from 'bun:sqlite'
 import { embeddingToBytes, type EmbeddingsProvider } from '../context-store/embeddings'
+import { ownEventsClause, type ChatScope } from './chat-scope'
 import type { MemoryStore } from './store'
 import type { Event, RetrievedEvent } from './types'
 
@@ -30,6 +31,18 @@ export interface RetrieveOptions {
   withinDays?: number
   /** Restrict to events tagged with any of these entity slugs. Optional. */
   entitySlugs?: string[]
+  /**
+   * 'own' leaves out Telegram groups the user only reads (see chat-scope.ts).
+   * Default 'all'. Needs a ChatScope; without one the whole store is searched.
+   */
+  scope?: 'own' | 'all'
+}
+
+interface Filters {
+  withinDays?: number
+  entitySlugs?: string[]
+  /** SQL condition on \`events\`; set when the search is limited to the user's own conversations. */
+  ownClause?: string
 }
 
 interface CandidateRow {
@@ -40,17 +53,21 @@ interface CandidateRow {
 export class HybridRetriever {
   constructor(
     private readonly store: MemoryStore,
-    private readonly embeddings: EmbeddingsProvider | null
+    private readonly embeddings: EmbeddingsProvider | null,
+    private readonly chatScope: ChatScope | null = null
   ) {}
 
   async retrieve(opts: RetrieveOptions): Promise<RetrievedEvent[]> {
     const perChannel = opts.perChannel ?? 40
     const limit = opts.limit ?? 20
 
-    const ftsCandidates = ftsSearch(this.store.db, opts.query, perChannel, opts)
+    const filters: Filters = { withinDays: opts.withinDays, entitySlugs: opts.entitySlugs }
+    if (opts.scope === 'own' && this.chatScope) filters.ownClause = ownEventsClause(await this.chatScope.ownChatIds())
+
+    const ftsCandidates = ftsSearch(this.store.db, opts.query, perChannel, filters)
     const vecCandidates =
       this.embeddings && this.store.vecAvailable
-        ? await vecSearch(this.store.db, this.embeddings, opts.query, perChannel, opts)
+        ? await vecSearch(this.store.db, this.embeddings, opts.query, perChannel, filters)
         : []
 
     const fused = rrfFuse([
@@ -80,7 +97,7 @@ function ftsSearch(
   db: Database,
   query: string,
   perChannel: number,
-  filters: { withinDays?: number; entitySlugs?: string[] }
+  filters: Filters
 ): CandidateRow[] {
   const ftsQ = toFtsQuery(query)
   if (!ftsQ) return []
@@ -103,6 +120,7 @@ function ftsSearch(
     )`
     params.push(...filters.entitySlugs)
   }
+  if (filters.ownClause) sql += ` AND ${filters.ownClause}`
   sql += ' ORDER BY events_fts.rank ASC LIMIT ?'
   params.push(perChannel)
 
@@ -140,12 +158,14 @@ async function vecSearch(
   embeddings: EmbeddingsProvider,
   query: string,
   perChannel: number,
-  filters: { withinDays?: number; entitySlugs?: string[] }
+  filters: Filters
 ): Promise<CandidateRow[]> {
   const vec = await embeddings.embed(query)
   // sqlite-vec returns rows by distance ascending; we keep that as rank.
   // Filters are applied with a join.
-  const params: Array<string | number | Uint8Array> = [embeddingToBytes(vec), perChannel * 3]
+  // The nearest neighbours are taken first and filtered after, so a filter
+  // that drops a large share of them (public groups) needs a deeper pool.
+  const params: Array<string | number | Uint8Array> = [embeddingToBytes(vec), perChannel * (filters.ownClause ? 8 : 3)]
   const inner = `
     SELECT events_vec.event_id AS id, events_vec.distance AS distance
     FROM events_vec
@@ -169,6 +189,7 @@ async function vecSearch(
     )`
     params.push(...filters.entitySlugs)
   }
+  if (filters.ownClause) sql += ` AND ${filters.ownClause}`
   sql += ' ORDER BY rank LIMIT ?'
   params.push(perChannel)
 

@@ -14,7 +14,9 @@
 import { join } from 'node:path'
 import { MindwtrClient } from './api/mindwtr-client'
 import { buildAgentRunsMemory } from './agent-runs/memory-wiring'
+import { ChatScope } from './memory/chat-scope'
 import { SessionStore } from './agent-runs/session-routes'
+import { SessionReviewStore } from './agent-runs/session-review-routes'
 import { AgentRunStore } from './agent-runs/store'
 import { openDb } from './context-store/db'
 import { OpenAIEmbeddings } from './context-store/embeddings'
@@ -48,6 +50,7 @@ process.env.SQLITE_BUSY_MS ??= '30000'
 const { db, vecAvailable } = openDb(join(env('DATA_DIR', '/app/data'), 'context.db'), { maintainVec: false })
 const store = new AgentRunStore(db)
 const sessions = new SessionStore(db)
+const sessionReviews = new SessionReviewStore(db)
 const memoryStore = new MemoryStore({ db, vecAvailable })
 const embeddings = env('OPENAI_API_KEY')
   ? new OpenAIEmbeddings({
@@ -56,7 +59,9 @@ const embeddings = env('OPENAI_API_KEY')
       baseUrl: env('OPENAI_BASE_URL', 'https://api.openai.com/v1'),
     })
   : null
-const retriever = new HybridRetriever(memoryStore, embeddings)
+const chatScope = new ChatScope(db)
+void chatScope.ownChatIds() // the first pass takes seconds: start it before a run asks for its memory block
+const retriever = new HybridRetriever(memoryStore, embeddings, chatScope)
 
 /** /health reports the full service; when that is silent, say so instead of hanging. */
 async function workerHealth(): Promise<HealthReport> {
@@ -89,6 +94,7 @@ const server = createHttpServer({
   agentRuns: {
     store,
     sessions,
+    sessionReviews,
     mindwtr: new MindwtrClient({ baseUrl: env('MINDWTR_CLOUD_URL', 'http://localhost:8787'), authToken: MINDWTR_AUTH_TOKEN }),
     dailyBudgetUsd: number('AGENT_RUNS_DAILY_BUDGET_USD', 100),
     dailyQuotaPct: number('AGENT_RUNS_DAILY_QUOTA_PCT', 10),
@@ -97,7 +103,7 @@ const server = createHttpServer({
     memory: buildAgentRunsMemory({
       db,
       store: memoryStore,
-      searchEvents: (query, limit, withinDays) => retriever.retrieve({ query, limit, withinDays }),
+      searchEvents: (query, limit, withinDays) => retriever.retrieve({ query, limit, withinDays, scope: 'own' }),
     }),
     // The account's client lives in the full service, which also serves
     // /v1/telegram/* and /v1/assistant/*; here it is enough to know it exists.

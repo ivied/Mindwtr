@@ -11,6 +11,7 @@ import type { CreateTaskParams, Task } from '../api/mindwtr-client'
 import type { AgentRunStore } from './store'
 import { TELEGRAM_ACCESS, mountTelegramRoutes, type TelegramAgentApi } from './telegram-routes'
 import { mountAssistantRoutes, type AssistantRoutesDeps } from './assistant-routes'
+import { mountSessionReviewRoutes, type SessionReviewMindwtr, type SessionReviewStore } from './session-review-routes'
 import { mountSessionRoutes, type SessionStore } from './session-routes'
 import {
   stateOfPending,
@@ -33,6 +34,8 @@ export interface AgentRunsMindwtr {
   updateTask(id: string, updates: Partial<CreateTaskParams>): Promise<Task>
   completeTask(id: string): Promise<Task>
   search(query: string): Promise<{ tasks: Task[]; projects: unknown[] }>
+  /** Needed by the session reviews only. */
+  createTask?(params: CreateTaskParams): Promise<Task>
 }
 
 export interface AgentRunsHttpDeps {
@@ -73,6 +76,8 @@ export interface AgentRunsHttpDeps {
   assistant?: Pick<AssistantRoutesDeps, 'bot' | 'account'>
   /** Claude Code sessions on the user's other computers. Mounts /v1/sessions/*. */
   sessions?: SessionStore
+  /** Morning reviews of the user's own sessions. Mounts /v1/session-reviews/*. */
+  sessionReviews?: SessionReviewStore
   now?: () => Date
   log?: (msg: string) => void
 }
@@ -309,6 +314,11 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
   if (deps.telegram) mountTelegramRoutes(app, { store, telegram: deps.telegram, log: deps.log })
   if (deps.assistant) mountAssistantRoutes(app, { store, ...deps.assistant, runnerToken: deps.runnerToken, log: deps.log })
   if (deps.sessions) mountSessionRoutes(app, { store, sessions: deps.sessions, runnerToken: deps.runnerToken, now: deps.now, log: deps.log })
+  const createTask = mindwtr.createTask?.bind(mindwtr)
+  if (deps.sessionReviews && createTask) {
+    const tasks: SessionReviewMindwtr = { listTasks: (p) => mindwtr.listTasks(p), getTask: (id) => mindwtr.getTask(id), updateTask: (id, u) => mindwtr.updateTask(id, u), createTask }
+    mountSessionReviewRoutes(app, { reviews: deps.sessionReviews, mindwtr: tasks, runnerToken: deps.runnerToken, log: deps.log })
+  }
 
   /** A provisioning run ended: tell every task run that was waiting for it. */
   const wakeParent = (child: AgentRunRecord, access: AccessSpec | null, why = ''): void => {
@@ -370,6 +380,42 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
     if (!deps.memory) return c.json({ error: 'memory is not available' }, 503)
     const removed = deps.memory.remove(Number(c.req.param('id')))
     return removed ? c.json({ ok: true }) : c.json({ error: 'not found' }, 404)
+  })
+
+  // Who is who: the people and places the user deals with and where the
+  // conversation with each lives. Agents get the whole map with a task and
+  // ask here for one entry in full.
+  app.get('/v1/circle', (c) => {
+    const circle = deps.memory?.circle
+    return c.json({ entries: circle?.list() ?? [], map: circle?.map() ?? '', available: !!circle })
+  })
+
+  app.get('/v1/circle/:slug', (c) => {
+    const circle = deps.memory?.circle
+    if (!circle) return c.json({ error: 'memory is not available' }, 503)
+    const slug = c.req.param('slug')
+    const entry = circle.get(slug)
+    if (!entry) return c.json({ error: `в карте нет записи «${slug}»; весь список — GET /v1/circle` }, 404)
+    return c.json({ entry, text: circle.describe(slug) })
+  })
+
+  // Creates an entry or changes the fields sent; the rest keep their values.
+  app.put('/v1/circle/:slug', async (c) => {
+    const circle = deps.memory?.circle
+    if (!circle) return c.json({ error: 'memory is not available' }, 503)
+    const body = await c.req.json().catch(() => null)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'нужен JSON-объект с полями записи' }, 400)
+    try {
+      return c.json({ entry: circle.save(c.req.param('slug'), body as Record<string, unknown>) })
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400)
+    }
+  })
+
+  app.delete('/v1/circle/:slug', (c) => {
+    const circle = deps.memory?.circle
+    if (!circle) return c.json({ error: 'memory is not available' }, 503)
+    return circle.remove(c.req.param('slug')) ? c.json({ ok: true }) : c.json({ error: 'not found' }, 404)
   })
 
   // Where a service sends the browser after a sign-in the runner started.

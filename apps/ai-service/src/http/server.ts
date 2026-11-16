@@ -47,6 +47,7 @@ import { mountAgentRunsRoutes, type AgentRunsHttpDeps } from '../agent-runs/rout
 import type { RecordingSessionStore } from '../recording/store'
 import type { HealthReport } from '../status/health'
 import type { FocusContextAssembler, MemoryStore, HybridRetriever, IngestService } from '../memory'
+import type { ChatScope } from '../memory/chat-scope'
 import type { ProceduralStore, AppliesTo } from '../memory/procedural'
 
 const MAX_TEXT_LENGTH = 10_000
@@ -158,6 +159,8 @@ export interface HttpServerConfig {
   onboarding?: OnboardingHttpDeps | null
   /** Optional memory module deps — when set, exposes GET /v1/memory/* routes. */
   memory?: MemoryHttpDeps | null
+  /** Which Telegram groups are the user's own; when set, /v1/context/search leaves the rest out by default. */
+  chatScope?: ChatScope | null
   /** Optional procedural memory — when set, exposes GET/POST /v1/procedural/* (FR88 review API). */
   procedural?: ProceduralHttpDeps | null
   /** Optional recording-session store — exposes /v1/recordings/* (Phase 2). */
@@ -437,12 +440,22 @@ export function createHttpServer(config: HttpServerConfig) {
     const query = c.req.query('q')
     if (!query) return c.json({ error: 'q is required' }, 400)
     const topK = Number(c.req.query('topK') ?? 10)
+    // By default only the user's own conversations: Telegram groups they just
+    // read (marketplaces, job boards) are searched with scope=all.
+    const scope = c.req.query('scope') === 'all' || !config.chatScope ? 'all' : 'own'
 
     try {
-      const hits = await config.contextStore.retrieve(query, { topK })
+      let hits = await config.contextStore.retrieve(query, { topK: scope === 'own' ? topK * 5 : topK })
+      if (scope === 'own') {
+        const own = new Set(await config.chatScope!.ownChatIds())
+        hits = hits
+          .filter((h) => h.capture.sourceChannel !== 'telegram_group' || own.has(Number((h.capture.sourceMeta as { chatId?: unknown } | null)?.chatId)))
+          .slice(0, topK)
+      }
       return c.json({
         query,
         topK,
+        scope,
         size: config.contextStore.size(),
         hits: hits.map((h) => ({
           id: h.capture.id,
@@ -1162,17 +1175,23 @@ function mountMemoryRoutes(app: Hono, deps: MemoryHttpDeps): void {
     const limit = Number(c.req.query('limit') ?? 10)
     const withinDays = c.req.query('days') ? Number(c.req.query('days')) : undefined
     const entitySlugs = c.req.query('entities')?.split(',').map((s) => s.trim()).filter(Boolean)
+    // Same default as /v1/context/search: the user's own conversations.
+    const scope = c.req.query('scope') === 'all' ? 'all' : 'own'
 
     try {
-      const hits = await deps.retriever.retrieve({ query, limit, withinDays, entitySlugs })
+      const hits = await deps.retriever.retrieve({ query, limit, withinDays, entitySlugs, scope })
       return c.json({
         query,
+        scope,
         hits: hits.map((h) => ({
           id: h.id,
           ts: h.ts,
           source: h.source,
           app: h.app,
           title: h.title,
+          // Which conversation the message is from, when the source has one.
+          chat: typeof h.meta?.chatTitle === 'string' ? h.meta.chatTitle : undefined,
+          chatId: typeof h.meta?.chatId === 'number' ? h.meta.chatId : undefined,
           excerpt: h.body.slice(0, 240),
           score: h.score,
           ranks: h.ranks,

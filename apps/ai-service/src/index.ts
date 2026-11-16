@@ -39,6 +39,7 @@ import { AgentRunStore } from './agent-runs/store'
 import { TELEGRAM_ACCESS } from './agent-runs/telegram-routes'
 import { assistantAccess, assistantChat } from './agent-runs/assistant-routes'
 import { SessionStore } from './agent-runs/session-routes'
+import { SessionReviewStore } from './agent-runs/session-review-routes'
 import { WikiPersonsProvider } from './wiki/persons-reader'
 import { WikiGlossaryProvider, MemoryExpansionSource } from './wiki/glossary-reader'
 import { GlossaryStore, GlossaryStoreSource } from './wiki/glossary-store'
@@ -58,6 +59,7 @@ import {
 import { SlugCanonicalizer } from './memory/slug-canonicalizer'
 import { EntityRegistryStore } from './memory/entity-registry-store'
 import { buildAgentRunsMemory } from './agent-runs/memory-wiring'
+import { ChatScope } from './memory/chat-scope'
 import { EntityRegistrar } from './memory/entity-registrar'
 import { EntityPipeline } from './memory/entity-pipeline'
 import { LlmPublisher } from './status/llm-publisher'
@@ -269,14 +271,18 @@ const memoryStore = new MemoryStore({
   db: contextStore.rawDb,
   vecAvailable: contextStore.hasVectorSearch,
 })
-const memoryRetriever = new HybridRetriever(memoryStore, embeddings)
+// Which Telegram groups the user takes part in; searches made for agents
+// leave out the ones they only read.
+const chatScope = new ChatScope(contextStore.rawDb)
+void chatScope.ownChatIds() // the first pass takes seconds: start it before anyone searches
+const memoryRetriever = new HybridRetriever(memoryStore, embeddings, chatScope)
 
 // Memory as agent runs see it: facts picked for a task, plus the facts the
 // user confirmed (which outrank everything inferred from captured events).
 const agentRunsMemory = buildAgentRunsMemory({
   db: contextStore.rawDb,
   store: memoryStore,
-  searchEvents: (query, limit, withinDays) => memoryRetriever.retrieve({ query, limit, withinDays }),
+  searchEvents: (query, limit, withinDays) => memoryRetriever.retrieve({ query, limit, withinDays, scope: 'own' }),
 })
 // Glossary decoder ring — non-person entities (project codenames, acronyms,
 // internal terms) from the capture-wiki, decoded via the memory module's
@@ -1092,6 +1098,7 @@ async function main() {
           }
         : null,
       persons: personsProvider,
+      chatScope,
       onboarding: onboardingExtractor
         ? {
             mindwtr,
@@ -1135,7 +1142,7 @@ async function main() {
           }
         : null,
       agentConfig,
-      agentRuns: { store: agentRunStore, sessions: agentSessionStore, mindwtr, dailyBudgetUsd: AGENT_RUNS_DAILY_BUDGET_USD, dailyQuotaPct: AGENT_RUNS_DAILY_QUOTA_PCT, publicUrl: process.env.AI_SERVICE_PUBLIC_URL?.trim() || undefined, memory: agentRunsMemory, runnerToken: process.env.AGENT_RUNNER_TOKEN?.trim() || undefined, telegram: telegramUser ?? undefined,
+      agentRuns: { store: agentRunStore, sessions: agentSessionStore, sessionReviews: new SessionReviewStore(contextStore.rawDb), mindwtr, dailyBudgetUsd: AGENT_RUNS_DAILY_BUDGET_USD, dailyQuotaPct: AGENT_RUNS_DAILY_QUOTA_PCT, publicUrl: process.env.AI_SERVICE_PUBLIC_URL?.trim() || undefined, memory: agentRunsMemory, runnerToken: process.env.AGENT_RUNNER_TOKEN?.trim() || undefined, telegram: telegramUser ?? undefined,
         assistant: telegramUser
           ? {
               account: telegramUser,

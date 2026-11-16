@@ -19,6 +19,8 @@
  * next prompt, so nothing is held open while the user is away.
  */
 
+import type { CircleEntry, CircleInput } from '../memory/circle'
+
 export type AgentRunState =
   | 'queued'
   | 'running'
@@ -181,6 +183,18 @@ export interface AgentRunsMemory {
   list(): KnowledgeItem[]
   save(statement: string, entity: string): KnowledgeItem
   remove(id: number): boolean
+  /** The user's circle — who is who and where the conversation with them lives (memory/circle.ts). */
+  circle?: {
+    list(): CircleEntry[]
+    /** The whole map as agents read it; '' when the circle is empty. */
+    map(): string
+    get(slug: string): CircleEntry | null
+    /** One entry in full, with what memory knows about it; null when there is no such entry. */
+    describe(slug: string): string | null
+    /** Creates the entry or changes the fields sent. Throws on a bad slug or a missing name. */
+    save(slug: string, input: CircleInput): CircleEntry
+    remove(slug: string): boolean
+  }
 }
 
 export type RunReplyKind = 'answer' | 'approve' | 'reject' | 'message' | 'resume'
