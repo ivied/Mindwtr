@@ -235,3 +235,22 @@ the runner downloads each one to `~/.cache/gtd-agents/attachments/<run>/`
 (mode 0600) and names the paths in the message, so the agent opens them with
 Read like any image file. Override the folder with `attachmentsDir` in the
 runner config.
+
+## Index of conversations
+
+The runner also keeps a local index of the user's conversations with Claude
+Code (`src/chat-index.ts`): what they typed and the answer each turn ended
+with, in `~/.local/share/gtd-agents/chat-index.db` (SQLite, never sent
+anywhere). Tool traffic, reasoning, text between tool calls, subagent chats and
+headless runs are left out. It is filled from the transcripts Claude Code keeps
+in `~/.claude/projects` (and from `~/claude-projects-sync`, the copy pulled from
+another computer) every 5 minutes; rows stay after Claude Code deletes a
+transcript.
+
+```
+bun run src/chat-index.ts              # a pass by hand
+bun run src/chat-index.ts word word    # rows containing every word
+```
+
+Settings: `CHAT_INDEX=0` turns the passes off, `CHAT_INDEX_EVERY_MIN`,
+`CHAT_INDEX_DB`, `CHAT_INDEX_ROOTS` (colon-separated folders).

@@ -106,20 +106,29 @@ function textOf(content: unknown): string | null {
     .join('\n')
 }
 
-/** The text the user typed, or null when the record is tool output, injected context or a delegated goal. */
-export function promptText(record: Rec, max = PROMPT_CHARS): string | null {
+/** Blocks Claude Code and its apps put into a user message themselves. */
+const INJECTED =
+  /<(system-reminder|local-command-[a-z]+|command-[a-z]+|task-notification|browser_instruction|scheduled-task|artifact-view-context|bash-(?:input|stdout|stderr)|ide_opened_file|ide_selection|your-workstream)[^>]*>[\s\S]*?<\/\1>/g
+
+/** The text the user typed, as typed, or null when the record is tool output, injected context or a delegated goal. */
+export function typedText(record: Rec): string | null {
   if (record?.type !== 'user' || record.isSidechain || record.isMeta || record.isCompactSummary) return null
   if (record.isVisibleInTranscriptOnly) return null
   const raw = textOf(record.message?.content)
   if (!raw) return null
   const text = raw
-    .replace(/<(system-reminder|local-command-[a-z]+|command-[a-z]+|task-notification)[^>]*>[\s\S]*?<\/\1>/g, ' ')
+    .replace(INJECTED, ' ')
     .replace(/\[Image[^\]]*\]/g, ' ')
     .replace(/<\/?pasted_content[^>]*>/g, ' ')
-    .replace(/\s+/g, ' ')
     .trim()
   if (!text || text.startsWith('Caveat:') || text.startsWith('[Request interrupted') || text.startsWith(DELEGATION_MARK)) return null
-  return clip(maskSecrets(text), max)
+  return text
+}
+
+/** The same on one line, with secrets masked and cut to `max`: the form that may leave this computer. */
+export function promptText(record: Rec, max = PROMPT_CHARS): string | null {
+  const text = typedText(record)?.replace(/\s+/g, ' ')
+  return text ? clip(maskSecrets(text), max) : null
 }
 
 function assistantParts(record: Rec): { texts: string[]; toolUse: boolean } {
@@ -380,4 +389,57 @@ export async function turnAfter(file: string, offset: number, marker: string): P
   }
   state.text = closing.join('\n\n')
   return state
+}
+
+/** One thing said in a conversation: what the user typed, or the answer a turn ended with. */
+export interface Utterance {
+  /** The transcript record's own id; a resumed or forked session repeats it. */
+  uuid: string
+  sessionId: string
+  role: 'user' | 'assistant'
+  ts: string | null
+  cwd: string | null
+  text: string
+}
+
+/**
+ * What the user typed and what the agent finally answered, from byte `from` of
+ * a transcript to its last complete line. Left out: tool traffic, reasoning,
+ * text said between tool calls, subagent chats, headless runs (`claude -p`, the
+ * SDK), goals delegated by an agent. Returns where to continue from next time.
+ */
+export async function readUtterances(file: string, from = 0): Promise<{ utterances: Utterance[]; offset: number }> {
+  const utterances: Utterance[] = []
+  let offset = from
+  let rest: Buffer = Buffer.alloc(0)
+  const take = (line: string) => {
+    const record = parse(line)
+    if (!record || record.isSidechain || typeof record.uuid !== 'string') return
+    if (typeof record.entrypoint === 'string' && record.entrypoint.startsWith('sdk')) return
+    let text: string | null = null
+    if (record.type === 'user') text = typedText(record)
+    else if (record.type === 'assistant' && record.message?.stop_reason === 'end_turn' && record.message?.model !== '<synthetic>') {
+      text = assistantParts(record).texts.join('\n\n')
+    }
+    if (!text) return
+    utterances.push({
+      uuid: record.uuid,
+      sessionId: typeof record.sessionId === 'string' ? record.sessionId : file.replace(/^.*\//, '').replace(/\.jsonl$/, ''),
+      role: record.type,
+      ts: typeof record.timestamp === 'string' ? record.timestamp : null,
+      cwd: typeof record.cwd === 'string' ? record.cwd : null,
+      text,
+    })
+  }
+  for await (const chunk of createReadStream(file, { start: from }) as AsyncIterable<Buffer>) {
+    let data = rest.length ? Buffer.concat([rest, chunk]) : chunk
+    for (let end = data.indexOf(10); end !== -1; end = data.indexOf(10)) {
+      // A line longer than MAX_LINE is a request dump: skipped without decoding it.
+      if (end <= MAX_LINE) take(data.toString('utf8', 0, end))
+      offset += end + 1
+      data = data.subarray(end + 1)
+    }
+    rest = data
+  }
+  return { utterances, offset }
 }

@@ -8,6 +8,7 @@
  */
 
 import { homedir, hostname } from 'node:os'
+import { indexChats, openChatIndex } from './chat-index'
 import { RunsClient } from './client'
 import { startRunner, type RunnerConfig } from './runner'
 
@@ -40,6 +41,30 @@ const cfg: RunnerConfig = {
 }
 
 const runner = startRunner(new RunsClient(baseUrl, token, process.env.AGENT_RUNNER_TOKEN?.trim() ?? ''), cfg)
+
+// The local index of the user's conversations (chat-index.ts): a pass every few minutes.
+if ((process.env.CHAT_INDEX ?? '').trim() !== '0') {
+  let busy = false
+  const pass = async () => {
+    if (busy) return
+    busy = true
+    try {
+      const db = openChatIndex()
+      try {
+        const { added } = await indexChats(db)
+        if (added) console.log(`[agent-runner] chat index: +${added}`)
+      } finally {
+        db.close()
+      }
+    } catch (err) {
+      console.error(`[agent-runner] chat index: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      busy = false
+    }
+  }
+  setTimeout(pass, 30_000)
+  setInterval(pass, Math.max(1, num(process.env.CHAT_INDEX_EVERY_MIN, 5)) * 60_000)
+}
 
 // In-flight turns die with the process; ai-service parks them as "stopped"
 // once the heartbeat goes quiet, and they resume from the UI.
