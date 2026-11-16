@@ -254,3 +254,25 @@ bun run src/chat-index.ts word word    # rows containing every word
 
 Settings: `CHAT_INDEX=0` turns the passes off, `CHAT_INDEX_EVERY_MIN`,
 `CHAT_INDEX_DB`, `CHAT_INDEX_ROOTS` (colon-separated folders).
+
+## Morning review of sessions
+
+Once a day (the first pass after `SESSION_REVIEW_HOUR`, default 7, local time)
+the runner reviews every conversation the user worked in since its last review
+(`src/session-review.ts`): a short headless Claude run with no tools reads the
+start and the end of the conversation from the index and says what came out of
+it, what is left, what the next step is and which open task it belongs to.
+
+The reviews go to ai-service (`/v1/session-reviews`). A session that surely
+belongs to a task becomes a line in that task's description (replaced on the
+next review). Sessions with a loose end and no task are listed in the agents
+screen ("Сессии с хвостами"), where each can be turned into an inbox task or
+marked as dealt with; it comes back if the conversation continues.
+
+```
+bun run src/session-review.ts --dry    # what would be sent, nothing marked
+```
+
+Settings: `SESSION_REVIEW=0`, `SESSION_REVIEW_HOUR`, `SESSION_REVIEW_MODEL`
+(default `sonnet`), `SESSION_REVIEW_DAYS` (default 3), `SESSION_REVIEW_MAX`
+(default 30). The conversation text is sent to the model with secrets masked.

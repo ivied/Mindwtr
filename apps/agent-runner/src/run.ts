@@ -10,6 +10,7 @@
 import { homedir, hostname } from 'node:os'
 import { indexChats, openChatIndex } from './chat-index'
 import { RunsClient } from './client'
+import { askClaude, reviewApi, reviewDue, reviewSessions, reviewSettings } from './session-review'
 import { startRunner, type RunnerConfig } from './runner'
 
 const num = (raw: string | undefined, fallback: number): number => {
@@ -42,8 +43,11 @@ const cfg: RunnerConfig = {
 
 const runner = startRunner(new RunsClient(baseUrl, token, process.env.AGENT_RUNNER_TOKEN?.trim() ?? ''), cfg)
 
-// The local index of the user's conversations (chat-index.ts): a pass every few minutes.
+// The local index of the user's conversations (chat-index.ts): a pass every few minutes. Once a day the
+// conversations of the day before are reviewed from it (session-review.ts).
 if ((process.env.CHAT_INDEX ?? '').trim() !== '0') {
+  const review = reviewSettings()
+  const api = reviewApi(baseUrl, token, process.env.AGENT_RUNNER_TOKEN?.trim() ?? '')
   let busy = false
   const pass = async () => {
     if (busy) return
@@ -53,6 +57,15 @@ if ((process.env.CHAT_INDEX ?? '').trim() !== '0') {
       try {
         const { added } = await indexChats(db)
         if (added) console.log(`[agent-runner] chat index: +${added}`)
+        if (review.enabled && reviewDue(db, new Date(), review.hour)) {
+          const done = await reviewSessions(db, api, {
+            days: review.days,
+            max: review.max,
+            ask: askClaude(review.claudeBin, review.model),
+            log: (msg) => console.error(`[agent-runner] session review: ${msg}`),
+          })
+          console.log(`[agent-runner] session review: ${done.reviewed} reviewed, ${done.failed} failed`)
+        }
       } finally {
         db.close()
       }

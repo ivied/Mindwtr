@@ -16,6 +16,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AgentKnowledge } from './AgentKnowledge';
+import { SessionTails } from './SessionTails';
 import { Bot, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, KeyRound, Loader2, Play, Terminal, X } from 'lucide-react';
 import { useTaskStore } from '@mindwtr/core';
 import {
@@ -549,6 +550,7 @@ export function InboxAgentRunsZone() {
                     ) : null}
                 </div>
             ) : null}
+            <SessionTails />
             <AgentKnowledge refresh={knowledgeTick} />
             <div className="border-t border-border">
                 <button

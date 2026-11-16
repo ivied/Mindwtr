@@ -273,3 +273,32 @@ export function startProvision(service: string, scope: AccessScope): Promise<{ e
 export function revokeAccess(name: string): Promise<{ access: AgentAccess }> {
     return post(`/v1/agent-accesses/${encodeURIComponent(name)}/revoke`);
 }
+
+/** A morning review of one of the user's own Claude Code conversations. */
+export interface SessionReview {
+    sessionId: string;
+    title: string;
+    cwd: string | null;
+    lastActiveAt: string | null;
+    state: 'open' | 'done';
+    summary: string;
+    openItems: string[];
+    nextStep: string;
+    taskId: string | null;
+    taskTitle: string | null;
+    linked: 'auto' | 'created' | null;
+    dismissedAt: string | null;
+    reviewedAt: string;
+}
+
+export function listSessionReviews(all = false): Promise<{ items: SessionReview[] }> {
+    return request(`/v1/session-reviews${all ? '?all=1' : ''}`);
+}
+
+export function dismissSessionReview(sessionId: string): Promise<{ review: SessionReview }> {
+    return post(`/v1/session-reviews/${encodeURIComponent(sessionId)}/dismiss`);
+}
+
+export function taskFromSessionReview(sessionId: string): Promise<{ review: SessionReview; taskId: string }> {
+    return post(`/v1/session-reviews/${encodeURIComponent(sessionId)}/task`);
+}
