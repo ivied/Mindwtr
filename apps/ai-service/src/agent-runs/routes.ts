@@ -10,6 +10,7 @@ import type { Hono } from 'hono'
 import type { CreateTaskParams, Task } from '../api/mindwtr-client'
 import type { AgentRunStore } from './store'
 import { TELEGRAM_ACCESS, mountTelegramRoutes, type TelegramAgentApi } from './telegram-routes'
+import { circleLine } from '../memory/circle'
 import { mountAssistantRoutes, type AssistantRoutesDeps } from './assistant-routes'
 import { mountSessionReviewRoutes, type SessionReviewMindwtr, type SessionReviewStore } from './session-review-routes'
 import { mountSessionRoutes, type SessionStore } from './session-routes'
@@ -387,6 +388,15 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
   // ask here for one entry in full.
   app.get('/v1/circle', (c) => {
     const circle = deps.memory?.circle
+    const query = str(c.req.query('q'), 200).trim()
+    if (query && circle) {
+      const found = circle.find(query)
+      return c.json({
+        query,
+        entries: found,
+        text: found.length ? found.map((e) => `- ${circleLine(e)} [${e.slug}]`).join('\n') : `В справочнике нет никого по слову «${query}». Попробуй другое слово или имя.`,
+      })
+    }
     return c.json({ entries: circle?.list() ?? [], map: circle?.map() ?? '', available: !!circle })
   })
 

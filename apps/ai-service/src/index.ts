@@ -61,6 +61,9 @@ import { SlugCanonicalizer } from './memory/slug-canonicalizer'
 import { EntityRegistryStore } from './memory/entity-registry-store'
 import { buildAgentRunsMemory } from './agent-runs/memory-wiring'
 import { ChatScope } from './memory/chat-scope'
+import { CircleStore } from './memory/circle'
+import { CircleBuilder } from './memory/circle-builder'
+import { SlackCircleSource, TelegramCircleSource, knownPeopleFrom } from './memory/circle-sources'
 import { EntityRegistrar } from './memory/entity-registrar'
 import { EntityPipeline } from './memory/entity-pipeline'
 import { LlmPublisher } from './status/llm-publisher'
@@ -342,13 +345,15 @@ let onboardingExtractor: OnboardingExtractor | null = null
 let doneSweeper: DoneSweeper | null = null
 let answeredSweeper: AnsweredSweeper | null = null
 let doneJudge: ((p: ProposalRecord, hint?: string) => Promise<CardVerdict | null>) | null = null
+/** The model client, for the circle builder, which is put together once the channels exist. */
+let circleLlm: LLMClient | null = null
 if (LLM_BASE_URL && LLM_API_KEY) {
-  const llm = new LLMClient(LLM_BASE_URL, LLM_API_KEY, {
+  const llm = (circleLlm = new LLMClient(LLM_BASE_URL, LLM_API_KEY, {
     opus: LLM_MODEL_OPUS,
     sonnet: LLM_MODEL_SONNET,
     fallbackOpus: LLM_MODEL_OPUS_FALLBACK || undefined,
     fallbackSonnet: LLM_MODEL_SONNET_FALLBACK || undefined,
-  })
+  }))
   const retriever = new ContextRetriever(contextStore)
 
   // Onboarding/cold-start glossary seeding — uses the cheaper sonnet tier.
@@ -981,6 +986,22 @@ async function main() {
 
   // Start additional channels
   const { channels, slack: slackChannel, telegramUser } = buildChannels()
+
+  // Who is who: drafted from the conversations the user takes part in.
+  // Started by POST /v1/circle-build; reads only what changed since last time.
+  const circleBuilder = circleLlm
+    ? new CircleBuilder({
+        db: contextStore.rawDb,
+        store: new CircleStore(contextStore.rawDb),
+        llm: circleLlm,
+        model: process.env.CIRCLE_MODEL?.trim() || LLM_MODEL_OPUS,
+        sources: [
+          ...(telegramUser ? [new TelegramCircleSource(telegramUser, { ownGroups: () => chatScope.ownChatIds() })] : []),
+          new SlackCircleSource(contextStore.rawDb),
+        ],
+        knownPeople: knownPeopleFrom(contextStore.rawDb),
+      })
+    : null
   for (const ch of channels) {
     try {
       await withTimeout(ch.start(), 15000, `channel ${ch.name} start`)
@@ -1121,6 +1142,7 @@ async function main() {
         : null,
       persons: personsProvider,
       chatScope,
+      circleBuilder,
       onboarding: onboardingExtractor
         ? {
             mindwtr,

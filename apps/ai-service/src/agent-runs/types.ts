@@ -189,6 +189,8 @@ export interface AgentRunsMemory {
     /** The whole map as agents read it; '' when the circle is empty. */
     map(): string
     get(slug: string): CircleEntry | null
+    /** Entries a role or a name points to, best first. */
+    find(query: string): CircleEntry[]
     /** One entry in full, with what memory knows about it; null when there is no such entry. */
     describe(slug: string): string | null
     /** Creates the entry or changes the fields sent. Throws on a bad slug or a missing name. */

@@ -5,7 +5,7 @@
  * can each have one.
  */
 import type { Database } from 'bun:sqlite'
-import { CircleStore, renderCircleEntry, renderCircleMap } from '../memory/circle'
+import { CircleStore, findInCircle, registrySlugs, renderCircleEntry, renderCircleMap } from '../memory/circle'
 import { EntityRegistryStore } from '../memory/entity-registry-store'
 import type { MemoryStore } from '../memory/store'
 import { TaskContextAssembler, circleEntities, entitiesInText, renderTaskContext, slugOf, type KnownEntity } from '../memory/task-context'
@@ -69,11 +69,12 @@ export function buildAgentRunsMemory(deps: AgentRunsMemoryDeps): AgentRunsMemory
       list: () => circle.list(),
       map: () => renderCircleMap(circle.list()),
       get: (slug) => circle.get(slug),
+      find: (query) => findInCircle(circle.list(), query),
       describe: (slug) => {
         const entry = circle.get(slug)
         if (!entry) return null
         // Facts may be filed under any spelling of the name the registrar came up with.
-        const slugs = [...new Set([entry.slug, slugOf(entry.name), ...entry.aliases.map(slugOf)].filter((s) => s.length >= 2))]
+        const slugs = [...new Set([entry.slug, ...registrySlugs(entry), slugOf(entry.name), ...entry.aliases.map(slugOf)].filter((s) => s.length >= 2))]
         const confirmed = deps.store.verifiedFacts(slugs, 40)
         const since = new Date(Date.now() - 120 * DAY_MS).toISOString()
         const inferred = deps.store

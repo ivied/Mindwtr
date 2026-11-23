@@ -48,6 +48,7 @@ import type { RecordingSessionStore } from '../recording/store'
 import type { HealthReport } from '../status/health'
 import type { FocusContextAssembler, MemoryStore, HybridRetriever, IngestService } from '../memory'
 import type { ChatScope } from '../memory/chat-scope'
+import type { CircleBuilder } from '../memory/circle-builder'
 import type { ProceduralStore, AppliesTo } from '../memory/procedural'
 
 const MAX_TEXT_LENGTH = 10_000
@@ -161,6 +162,8 @@ export interface HttpServerConfig {
   memory?: MemoryHttpDeps | null
   /** Which Telegram groups are the user's own; when set, /v1/context/search leaves the rest out by default. */
   chatScope?: ChatScope | null
+  /** Builds the circle from the user's conversations; when set, exposes /v1/circle-build. */
+  circleBuilder?: CircleBuilder | null
   /** Optional procedural memory — when set, exposes GET/POST /v1/procedural/* (FR88 review API). */
   procedural?: ProceduralHttpDeps | null
   /** Optional recording-session store — exposes /v1/recordings/* (Phase 2). */
@@ -432,6 +435,25 @@ export function createHttpServer(config: HttpServerConfig) {
     })
     app.get('/v1/backfill/proposals', (c) => c.json({ pending: backfill.pending() }))
   }
+
+  // The circle builder: reads the user's conversations and drafts who is who.
+  // A run takes minutes to an hour, so POST starts it and GET reports on it.
+  app.get('/v1/circle-build', (c) => {
+    if (!config.circleBuilder) return c.json({ error: 'circle builder is not configured' }, 503)
+    return c.json({ status: config.circleBuilder.status() })
+  })
+  app.post('/v1/circle-build', async (c) => {
+    const builder = config.circleBuilder
+    if (!builder) return c.json({ error: 'circle builder is not configured' }, 503)
+    if (builder.status().state === 'running') return c.json({ status: builder.status(), started: false })
+    const body = ((await c.req.json().catch(() => ({}))) ?? {}) as { limit?: unknown; only?: unknown; force?: unknown }
+    void builder.start({
+      limit: Number.isInteger(body.limit) && (body.limit as number) > 0 ? (body.limit as number) : undefined,
+      only: Array.isArray(body.only) ? body.only.filter((s): s is string => typeof s === 'string') : undefined,
+      force: body.force === true,
+    })
+    return c.json({ status: builder.status(), started: true })
+  })
 
   app.get('/v1/context/search', async (c) => {
     if (!config.contextStore) {

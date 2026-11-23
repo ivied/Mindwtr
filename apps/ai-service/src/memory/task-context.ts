@@ -14,7 +14,7 @@
  *   2. inferred — extracted from captured conversations; a hint to verify;
  *   3. a few recent captured messages on the subject.
  */
-import { circleLine, type CircleEntry } from './circle'
+import { circleLine, registrySlugs, type CircleEntry } from './circle'
 import type { MemoryStore } from './store'
 import type { Fact } from './types'
 
@@ -26,13 +26,23 @@ export interface KnownEntity {
   mentionCount: number
   /** Words the text may name the entity by that are not its name (a role). They match, but no facts are filed under them. */
   matchOnly?: string[]
+  /** Slugs facts about the entity are filed under, besides its own and its aliases'. */
+  factSlugs?: string[]
 }
 
 /** The type circle entries take among the entities. */
 export const CIRCLE_TYPE = 'circle'
 
 export const circleEntities = (entries: CircleEntry[]): KnownEntity[] =>
-  entries.map((e) => ({ slug: e.slug, name: e.name, type: CIRCLE_TYPE, aliases: e.aliases, mentionCount: 0, matchOnly: e.keywords }))
+  entries.map((e) => ({
+    slug: e.slug,
+    name: e.name,
+    type: CIRCLE_TYPE,
+    aliases: e.aliases,
+    mentionCount: 0,
+    matchOnly: e.keywords,
+    factSlugs: registrySlugs(e),
+  }))
 
 export interface TaskContext {
   /** Circle entries the task names, with the word that matched. */
@@ -162,7 +172,7 @@ export class TaskContextAssembler {
 
   /** Every slug the facts about an entity may be filed under: its own and the ones its aliases would have produced. */
   private slugsOf(entity: KnownEntity): string[] {
-    return [...new Set([entity.slug, ...entity.aliases.map(slugOf), slugOf(entity.name)].filter((s) => s.length >= 2))].slice(0, 80)
+    return [...new Set([entity.slug, ...(entity.factSlugs ?? []), ...entity.aliases.map(slugOf), slugOf(entity.name)].filter((s) => s.length >= 2))].slice(0, 80)
   }
 
   async assemble(text: string): Promise<TaskContext> {
