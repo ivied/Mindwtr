@@ -524,7 +524,7 @@ export class CircleBuilder {
         st.read++
         if (!conv) {
           st.notCircle++
-          this.remember({ ...emptyObservation(ref), skip: true, skipReason: 'not a two-way conversation' })
+          this.remember({ ...emptyObservation(ref), skip: true, skipReason: 'not a two-way conversation' }, ref.lastContact)
           continue
         }
         const job = this.profile(conv)
@@ -533,7 +533,7 @@ export class CircleBuilder {
               st.failed++
               return
             }
-            this.remember(obs)
+            this.remember(obs, ref.lastContact)
             st.profiled++
             if (obs.skip) st.skippedByModel++
           })
@@ -559,13 +559,23 @@ export class CircleBuilder {
     return { ...st }
   }
 
-  private remember(obs: Observation): void {
+  /** When any conversation was last looked at; null before the first run. */
+  lastLookedAt(): string | null {
+    return this.deps.db.query<{ at: string | null }, []>('SELECT MAX(profiled_at) AS at FROM circle_observations').get()?.at ?? null
+  }
+
+  /**
+   * \`listedAt\` is the date the source listed the conversation with. It can be
+   * later than the last message read (a sticker, a service line): keeping the
+   * later one is what stops the conversation from being read again every night.
+   */
+  private remember(obs: Observation, listedAt = ''): void {
     this.deps.db
       .query(
         `INSERT INTO circle_observations (conv_key, last_contact, observation, profiled_at) VALUES (?, ?, ?, ?)
          ON CONFLICT(conv_key) DO UPDATE SET last_contact = excluded.last_contact, observation = excluded.observation, profiled_at = excluded.profiled_at`
       )
-      .run(obs.key, obs.lastContact, JSON.stringify(obs), this.now().toISOString())
+      .run(obs.key, listedAt > obs.lastContact ? listedAt : obs.lastContact, JSON.stringify(obs), this.now().toISOString())
   }
 
   /** One model call for one conversation; null when the model could not be reached or answered with nothing usable. */

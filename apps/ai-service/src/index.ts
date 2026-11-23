@@ -345,6 +345,8 @@ let onboardingExtractor: OnboardingExtractor | null = null
 let doneSweeper: DoneSweeper | null = null
 let answeredSweeper: AnsweredSweeper | null = null
 let doneJudge: ((p: ProposalRecord, hint?: string) => Promise<CardVerdict | null>) | null = null
+/** 08:00 UTC is five in the morning in Buenos Aires. */
+const CIRCLE_BUILD_HOUR_UTC = Number(process.env.CIRCLE_BUILD_HOUR_UTC ?? 8)
 /** The model client, for the circle builder, which is put together once the channels exist. */
 let circleLlm: LLMClient | null = null
 if (LLM_BASE_URL && LLM_API_KEY) {
@@ -1002,6 +1004,19 @@ async function main() {
         knownPeople: knownPeopleFrom(contextStore.rawDb),
       })
     : null
+  // Once a night it looks at the conversations that got new messages.
+  // CIRCLE_BUILD_HOUR_UTC picks the hour; -1 turns the nightly run off.
+  if (circleBuilder && CIRCLE_BUILD_HOUR_UTC >= 0) {
+    const timer = setInterval(
+      () => {
+        const last = circleBuilder.lastLookedAt()
+        const rested = !last || Date.now() - Date.parse(last) > 20 * 60 * 60 * 1000
+        if (rested && new Date().getUTCHours() === CIRCLE_BUILD_HOUR_UTC) void circleBuilder.start()
+      },
+      20 * 60 * 1000
+    )
+    timer.unref?.()
+  }
   for (const ch of channels) {
     try {
       await withTimeout(ch.start(), 15000, `channel ${ch.name} start`)

@@ -269,8 +269,9 @@ export const placeLine = (p: CirclePlace): string =>
 const who = (e: CircleEntry): string => `${e.name}${e.aliases.length ? ` (${e.aliases.slice(0, 2).join(', ')})` : ''}`
 
 /** One line of the map: the person, who they are to the user, where the conversation is. */
-export function circleLine(e: CircleEntry): string {
-  const where = e.places.map(placeLine).join('; ')
+export function circleLine(e: CircleEntry, maxPlaces = 4): string {
+  const more = e.places.length - maxPlaces
+  const where = e.places.slice(0, maxPlaces).map(placeLine).join('; ') + (more > 0 ? `; и ещё ${more}` : '')
   return `${who(e)}${e.role ? ` — ${e.role}` : ''}${where ? `; ${where}` : ''}${e.confirmed ? '' : ' — не подтверждено'}`
 }
 
@@ -314,7 +315,7 @@ export function renderCircleMap(entries: CircleEntry[], now: Date = new Date(), 
       sphere = e.sphere
       lines.push('', `## ${sphere || 'Остальное'}`)
     }
-    lines.push(`- ${circleLine(e)} [${e.slug}]`)
+    lines.push(`- ${circleLine(e, 2)} [${e.slug}]`)
   }
   const rest = entries.length - shown.size
   if (rest > 0) {
@@ -336,18 +337,22 @@ const stems = (value: string): string[] =>
     .filter((w) => w.length >= 3)
     .map((w) => w.slice(0, 5))
 
-/** "няни" and "няня": the same word when only the ending differs. */
+/**
+ * "бухгалтера" and "бухгалтер": the same word when only the ending differs.
+ * Short words must be equal — "жена" is not "Женя".
+ */
 function sameStem(a: string, b: string): boolean {
-  const short = Math.min(a.length, b.length)
+  if (Math.min(a.length, b.length) <= 4) return a === b
   let common = 0
-  while (common < short && a[common] === b[common]) common++
-  return common >= Math.max(3, short - 1)
+  while (common < a.length && common < b.length && a[common] === b[common]) common++
+  return common >= 4
 }
 
 /**
- * Entries a word or two point to — by name, by what a task would call them,
- * by role, and last by the note. Words match by their beginning, so "повара"
- * finds "повар".
+ * Entries a word or two point to. A match in the name or in the words a task
+ * calls the entry by is an answer; only when there is none are the roles
+ * looked at, and only then the notes — a cook is not everyone whose note
+ * mentions cooking. Words match by their beginning, so "повара" finds "повар".
  */
 export function findInCircle(entries: CircleEntry[], query: string, limit = 12): CircleEntry[] {
   const want = [...new Set(stems(query))]
@@ -356,12 +361,19 @@ export function findInCircle(entries: CircleEntry[], query: string, limit = 12):
     const have = new Set(texts.flatMap(stems))
     return want.filter((w) => have.has(w) || [...have].some((h) => sameStem(w, h))).length
   }
-  return entries
-    .map((e) => ({ e, score: hits([e.name, ...e.aliases, ...e.keywords]) * 4 + hits([e.role, e.sphere]) * 2 + hits([e.note, ...e.places.map((p) => p.label)]) }))
-    .filter((r) => r.score > 0)
-    .sort((a, b) => b.score - a.score || b.e.messages - a.e.messages)
-    .slice(0, limit)
-    .map((r) => r.e)
+  const tiers: Array<(e: CircleEntry) => string[]> = [
+    (e) => [e.name, ...e.aliases, ...e.keywords],
+    (e) => [e.role],
+    (e) => [e.note, ...e.places.map((p) => p.label)],
+  ]
+  for (const texts of tiers) {
+    const found = entries
+      .map((e) => ({ e, score: hits(texts(e)) }))
+      .filter((r) => r.score > 0)
+      .sort((a, b) => b.score - a.score || b.e.messages - a.e.messages)
+    if (found.length) return found.slice(0, limit).map((r) => r.e)
+  }
+  return []
 }
 
 /** Level 1: one entry in full. */
