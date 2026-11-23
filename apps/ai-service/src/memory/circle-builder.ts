@@ -155,23 +155,25 @@ CREATE TABLE IF NOT EXISTS circle_observations (
 const MAX_PROMPT_MESSAGES = 170
 const MAX_MESSAGE_CHARS = 320
 const MAX_GROUP_PEOPLE = 8
+/** A keyword held by more entries than this identifies nobody and is dropped. */
+const MAX_KEYWORD_HOLDERS = 2
 
 const SYSTEM = `Ты ведёшь справочник «Кто есть кто» для одного человека (дальше — пользователь). Тебе дают одну его переписку. Нужно понять, кто собеседник пользователю и чем этот разговор для него служит.
 
 Справочник читают агенты, которые выполняют задачи пользователя. По записи агент должен понять, что «повар», «бухгалтер» или «Лена» из задачи — это вот этот человек, и где с ним переписка. Пиши по-русски, коротко и конкретно, только то, что следует из переписки и из сведений памяти.
 
 Поля человека:
-- name — как пользователь называет этого человека. Если в переписке к нему обращаются по имени, возьми это имя; иначе подпись из мессенджера.
+- name — как пользователь называет этого человека: только имя (и фамилия, если она известна), без скобок и пояснений. Если в переписке к нему обращаются по имени, возьми это имя; иначе подпись из мессенджера.
 - role — кем он приходится пользователю, 3–12 слов: «домашний повар, готовит раз в неделю», «бухгалтер по налогам», «разработчик в его агентстве, ведёт мобильное приложение клиента», «приятель по беговому клубу». Это не пересказ переписки. Если роль не видна, напиши то, что видно («знакомый, обсуждали обмен валюты»), и поставь sure=false.
-- keywords — от 0 до 5 слов, которыми пользователь назвал бы этого человека в задаче вместо имени: должность, услуга, дело («повар», «готовка», «аренда», «массаж», «бухгалтер»). Нарицательные слова в именительном падеже. Не клади сюда имена, названия проектов и компаний и слова, подходящие многим («коллега», «друг», «знакомый», «менеджер», «разработчик»).
+- keywords — от 0 до 3 слов, которыми пользователь назвал бы именно этого человека в задаче вместо имени: «повар», «няня», «арендодатель», «бухгалтер», «парикмахер», «массаж». Проверка: если пользователь напишет задачу «позвонить <слово>» или «оплатить <слово>», должно быть ясно, что речь об этом человеке. Нарицательные слова в именительном падеже. Нельзя: имена, названия проектов, компаний и продуктов, технологии и языки («ios», «flutter»), города и страны, темы разговоров, слова, подходящие многим («коллега», «друг», «знакомый», «менеджер», «разработчик», «помощница»). У большинства коллег и знакомых таких слов нет — тогда оставь список пустым.
 - note — 1–3 предложения: условия и договорённости (ставка, график, как и когда платят), открытый сейчас вопрос, что важно помнить. Пусто, если сказать нечего.
 - same_as — из блока «Память уже знает» выбери метки записей, которые точно об этом же человеке: совпадают и имя, и обстоятельства. Сомневаешься — не выбирай.
 - sure — true, если роль понятна из переписки; false, если это догадка.
 
 Поля разговора:
 - sphere — одна из: ${SPHERES.join('; ')}.
-- summary — одна фраза: чем этот чат или разговор служит пользователю.
-- keywords — только для сообщества: слова, которыми пользователь назвал бы его в задаче.
+- summary — одна фраза до 12 слов, со строчной буквы и без точки: чем этот чат или разговор служит пользователю.
+- keywords — только для сообщества: 0–2 слова, которыми пользователь назвал бы его в задаче («баня», «падел»); без городов и общих тем.
 - skip — true, если это не человек из круга: бот, служба поддержки, рассылка, разовая реклама, случайный незнакомец без продолжения. Короткая, но содержательная деловая или личная переписка — не skip. В skip_reason — почему.
 
 Виды разговора:
@@ -275,14 +277,15 @@ export function parseProfile(raw: string, conv: Conversation, knownSlugs: Set<st
   for (const item of Array.isArray(data.people) ? data.people : []) {
     const o = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
     const who = byId.get(text(o.id, 8).toUpperCase())
-    const name = text(o.name, 80)
+    // "Лена (Lena K)" → "Лена": the other spelling is the handle, which is kept as an alias anyway.
+    const name = text(o.name, 80).replace(/\s*\([^)]*\)/g, '').trim()
     if (!who || !name || people.some((p) => p.key === who.key)) continue
     people.push({
       key: who.key,
       handle: who.handle,
       name,
       role: text(o.role, 200),
-      keywords: list(o.keywords, 5, 40).map((k) => k.toLowerCase()),
+      keywords: list(o.keywords, 3, 40).map((k) => k.toLowerCase()),
       note: text(o.note, 600),
       sameAs: list(o.same_as, 4, 80).filter((slug) => knownSlugs.has(slug)),
       sure: o.sure === true,
@@ -300,7 +303,7 @@ export function parseProfile(raw: string, conv: Conversation, knownSlugs: Set<st
     skipReason: text(data.skip_reason, 200),
     sphere: (SPHERES as readonly string[]).includes(sphere) ? sphere : 'Другое',
     summary: text(data.summary, 240),
-    keywords: list(data.keywords, 5, 40).map((k) => k.toLowerCase()),
+    keywords: list(data.keywords, 2, 40).map((k) => k.toLowerCase()),
     people: conv.kind === 'community' ? [] : people,
     messages: conv.messages.length,
   }
@@ -413,6 +416,12 @@ export function foldObservations(observations: Observation[]): FoldedEntry[] {
       messages: obs.messages,
     })
   }
+
+  // A word that points to several entries points to none of them: a task
+  // saying "бег" does not mean one of five running chats in particular.
+  const holders = new Map<string, number>()
+  for (const e of merged) for (const k of new Set(e.keywords)) holders.set(k, (holders.get(k) ?? 0) + 1)
+  for (const e of merged) e.keywords = e.keywords.filter((k) => (holders.get(k) ?? 0) <= MAX_KEYWORD_HOLDERS)
   return merged
 }
 

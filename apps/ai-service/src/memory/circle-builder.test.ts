@@ -179,6 +179,16 @@ describe('folding', () => {
     expect(foldObservations([club])).toEqual([expect.objectContaining({ name: 'Беговой клуб', role: 'беговой клуб: забеги по выходным', sphere: 'Сообщества', keywords: ['бег'], keys: ['tg:chat:-9'] })])
   })
 
+  it('drops a word that several entries share: it identifies none of them', () => {
+    const dev = (n: number, words: string[]): Observation => {
+      const o = person(`tg:user:${n}`, `tg:user:${n}`, `Имя${n} Фамилия${n}`, [], 10, 'telegram')
+      o.people[0]!.keywords = words
+      return o
+    }
+    const entries = foldObservations([dev(1, ['ios', 'дизайнер']), dev(2, ['ios']), dev(3, ['ios'])])
+    expect(entries.map((e) => e.keywords)).toEqual([['дизайнер'], [], []])
+  })
+
   it('names entries in Latin and keeps the names apart', () => {
     expect(slugFor('Анна Петрова', () => false)).toBe('anna-petrova')
     expect(slugFor('Анна', (s) => s === 'anna')).toBe('anna-2')
