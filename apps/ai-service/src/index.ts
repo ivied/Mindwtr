@@ -19,6 +19,7 @@ import { CommentHandler } from './proposal-store/comment-handler'
 import { TaskChangeProcessor } from './proposal-store/task-change-processor'
 import { ProposalExpiryJob } from './proposal-store/expiry'
 import { DoneSweeper, judgeProposalDone, type CardVerdict } from './proposal-store/done-audit'
+import { AnsweredSweeper } from './proposal-store/answered-sweep'
 import { MuteRuleStore } from './proposal-store/mute-rules'
 import type { ProposalRecord } from './proposal-store/types'
 import { Proposer } from './commitment/proposer'
@@ -339,6 +340,7 @@ let commitmentPipeline: CommitmentPipeline | null = null
 let commentHandler: CommentHandler | null = null
 let onboardingExtractor: OnboardingExtractor | null = null
 let doneSweeper: DoneSweeper | null = null
+let answeredSweeper: AnsweredSweeper | null = null
 let doneJudge: ((p: ProposalRecord, hint?: string) => Promise<CardVerdict | null>) | null = null
 if (LLM_BASE_URL && LLM_API_KEY) {
   const llm = new LLMClient(LLM_BASE_URL, LLM_API_KEY, {
@@ -399,6 +401,9 @@ if (LLM_BASE_URL && LLM_API_KEY) {
   // when a fresh capture happens to match a card by title — this lets the
   // user re-check the whole backlog with one click instead.
   doneSweeper = new DoneSweeper({ store: proposalStore, contextStore, llm })
+  // Closes suggestions the user has already answered in the chat they came
+  // from; scheduled next to the expiry job below.
+  answeredSweeper = new AnsweredSweeper({ db: contextStore.rawDb, store: proposalStore, llm })
   // Per-card synchronous variant of the same judge, for the UI's "проверь сам"
   // button (POST /v1/proposals/:id/check-done, optional user hint).
   doneJudge = (p, hint) => judgeProposalDone({ contextStore, llm }, p, 8, hint)
@@ -926,23 +931,40 @@ async function main() {
     }
   }, 60 * 60 * 1000)
 
-  // Daily Proposal expiry job (default 7-day idle window).
+  // Proposal expiry job: 7 idle days by default, 2 for reply/wait suggestions
+  // (see DEFAULT_EXPIRY_CONFIG). Hourly — the pass is one cheap scan, and a
+  // daily timer never fired on days when the service was restarted.
   const expiryJob = new ProposalExpiryJob(contextStore.rawDb, proposalStore)
   const expiryTimer = setInterval(
     () => {
       try {
         const result = expiryJob.run()
         if (result.expired.length > 0) {
-          console.log(
-            `⏳ Proposals: expired ${result.expired.length}/${result.scanned} pending (idle > 7d)`
-          )
+          console.log(`⏳ Proposals: expired ${result.expired.length}/${result.scanned} pending`)
         }
       } catch (err) {
         console.error('[proposal-expiry] failed:', err)
       }
     },
-    24 * 60 * 60 * 1000
+    60 * 60 * 1000
   )
+
+  // Answered-sweep (AnsweredSweeper): hourly, plus once shortly after boot.
+  const runAnsweredSweep = () => {
+    if (!answeredSweeper) return
+    answeredSweeper
+      .run()
+      .then((result) => {
+        if (result && (result.closed.length > 0 || result.errors > 0)) {
+          console.log(
+            `✅ Proposals: closed ${result.closed.length} answered in chat (${result.judged} judged of ${result.scanned} pending, ${result.errors} errors)`
+          )
+        }
+      })
+      .catch((err) => console.error('[answered-sweep] failed:', err))
+  }
+  const answeredBootTimer = setTimeout(runAnsweredSweep, 5 * 60 * 1000)
+  const answeredTimer = setInterval(runAnsweredSweep, 60 * 60 * 1000)
 
   // Guard every external-channel call at boot with a timeout. When makurdi's
   // outbound network blips, Slack/Notion start() can hang indefinitely — and
@@ -1245,6 +1267,8 @@ async function main() {
     console.log('🛑 Shutting down...')
     clearInterval(purgeTimer)
     clearInterval(expiryTimer)
+    clearTimeout(answeredBootTimer)
+    clearInterval(answeredTimer)
     if (healthAlerter) healthAlerter.stop()
     if (dailySummaryTimer) clearInterval(dailySummaryTimer)
     if (proactiveTimer) clearInterval(proactiveTimer)
