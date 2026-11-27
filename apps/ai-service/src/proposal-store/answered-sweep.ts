@@ -28,6 +28,8 @@ const CHAT_ID_PATH: Record<string, string> = {
   slack_channel: '$.channelId',
   telegram_user_dm: '$.chatId',
   telegram_group: '$.chatId',
+  // A mail thread is the conversation: the user's reply in it answers the letter.
+  email: '$.threadId',
 }
 
 const SYSTEM_PROMPT = `You check whether the user has already dealt with a pending to-do inside the

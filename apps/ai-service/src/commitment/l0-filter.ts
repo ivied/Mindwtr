@@ -179,3 +179,20 @@ export function l0Filter(text: string, minLength = 12): L0Result {
 
   return { pass: reasons.length > 0, reasons }
 }
+
+/**
+ * How schools, landlords and offices word a bill or a request in Spanish.
+ * Kept out of the general lexicon: these words are on every Spanish web page
+ * ("Enviar", "Confirmar"), and screen captures would stop being filtered.
+ */
+const MAIL_ES_REGEX =
+  /\b(?:por favor|pagar|abonar|pago pendiente|cuota|factura|vencimiento|vence|completar|les solicitamos|le solicitamos|a la brevedad|recordatorio|urgente)\b/i
+
+/** L0 for an automated e-mail: the general lexicons plus the Spanish official-mail words. */
+export function l0FilterMail(text: string): L0Result {
+  const base = l0Filter(text)
+  const es = MAIL_ES_REGEX.exec(text)
+  if (!es) return base
+  const reasons = base.pass ? base.reasons : []
+  return { pass: true, reasons: [...reasons, `mail-es:${es[0].toLowerCase()}`] }
+}

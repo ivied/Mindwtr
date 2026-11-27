@@ -8,6 +8,8 @@ import type { Channel } from './channels/types'
 import { SlackChannel } from './channels/slack'
 import { NotionChannel } from './channels/notion'
 import { TelegramUserChannel } from './channels/telegram-user'
+import { GmailChannel } from './channels/gmail'
+import { gmailSettingsFile, loadGmailSettings } from './channels/gmail-auth'
 import { FileStateStore, channelStateFile } from './channels/state-store'
 import { SlackSessionStore, slackSessionFile } from './channels/slack-session-store'
 import { ContextStore } from './context-store/store'
@@ -906,6 +908,34 @@ function buildChannels(): { channels: Channel[]; slack: SlackChannel | null; tel
   return { channels, slack, telegramUser }
 }
 
+/**
+ * The mail channel is switched on by DATA_DIR/gmail.json, which the one-time
+ * `bun run scripts/gmail-login.ts` writes — there is nothing to set in the
+ * environment. No file or no mailbox in it: the channel stays off.
+ */
+async function buildGmailChannel(): Promise<GmailChannel | null> {
+  const settings = await loadGmailSettings(gmailSettingsFile(DATA_DIR))
+  if (!settings.client || settings.accounts.length === 0) return null
+  const captureOutgoing = process.env.CAPTURE_OUTGOING_MESSAGES !== 'false'
+  const channel = new GmailChannel(
+    {
+      client: settings.client,
+      accounts: settings.accounts,
+      pollIntervalMs: settings.pollIntervalMs,
+      query: settings.query,
+      backfillMs: settings.backfillDays ? settings.backfillDays * 24 * 60 * 60 * 1000 : undefined,
+      maxBodyChars: settings.maxBodyChars,
+      captureOutgoing,
+    },
+    (item) => capture(item),
+    new FileStateStore(channelStateFile(DATA_DIR), 'gmail')
+  )
+  console.log(
+    `✉️  Gmail channel enabled (${settings.accounts.length} mailbox(es), read-only, poll every ${settings.pollIntervalMs ?? 5 * 60 * 1000}ms; outgoing ${captureOutgoing ? 'on' : 'off'})`
+  )
+  return channel
+}
+
 async function main() {
   // Wait for Mindwtr Cloud to be ready
   let retries = 10
@@ -988,6 +1018,8 @@ async function main() {
 
   // Start additional channels
   const { channels, slack: slackChannel, telegramUser } = buildChannels()
+  const gmailChannel = await buildGmailChannel()
+  if (gmailChannel) channels.push(gmailChannel)
 
   // Who is who: drafted from the conversations the user takes part in.
   // Started by POST /v1/circle-build; reads only what changed since last time.
