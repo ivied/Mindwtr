@@ -44,6 +44,7 @@ import type { OnboardingExtractor } from '../memory/onboarding-extractor'
 import type { MindwtrClient } from '../api/mindwtr-client'
 import { getThreadRegistry } from '../threads/registry'
 import { mountAgentRunsRoutes, type AgentRunsHttpDeps } from '../agent-runs/routes'
+import { bearerOf, mountWebAuthRoutes, sameSecret, type ForwardOptions, type WebAuthDeps } from '../web-auth/routes'
 import type { RecordingSessionStore } from '../recording/store'
 import type { HealthReport } from '../status/health'
 import type { FocusContextAssembler, MemoryStore, HybridRetriever, IngestService } from '../memory'
@@ -205,6 +206,12 @@ export interface HttpServerConfig {
    * other request to the full service at this address (see gateway.ts).
    */
   proxyTo?: string
+  /**
+   * Optional sign-in for the web app (see web-auth/routes.ts). When set, a
+   * session token is accepted on /v1/* next to `authToken`, and /auth/* and
+   * /cloud/* are served here.
+   */
+  webAuth?: WebAuthDeps | null
 }
 
 export function createHttpServer(config: HttpServerConfig) {
@@ -240,11 +247,30 @@ export function createHttpServer(config: HttpServerConfig) {
     })
   )
 
-  app.use('/v1/*', bearerAuth({ token: config.authToken }))
+  // Requests let in by a web session rather than by the service token. The
+  // full service knows only the token, so these are passed on with it.
+  const viaSession = new WeakSet<Request>()
+  const webAuth = config.webAuth ?? null
+  if (webAuth) {
+    mountWebAuthRoutes(app, webAuth, { corsOrigins, forward })
+    app.use('/v1/*', async (c, next) => {
+      const token = bearerOf(c.req.raw)
+      if (token && sameSecret(token, config.authToken)) return next()
+      if (token && webAuth.sessions.verify(token)) {
+        viaSession.add(c.req.raw)
+        return next()
+      }
+      return c.json({ error: 'unauthorized' }, 401, { 'WWW-Authenticate': 'Bearer' })
+    })
+  } else {
+    app.use('/v1/*', bearerAuth({ token: config.authToken }))
+  }
 
   if (config.proxyTo) {
     if (config.agentRuns) mountAgentRunsRoutes(app, config.agentRuns)
-    app.all('*', (c) => forward(c.req.raw, config.proxyTo!))
+    app.all('*', (c) =>
+      forward(c.req.raw, config.proxyTo!, viaSession.has(c.req.raw) ? { authorization: `Bearer ${config.authToken}` } : undefined)
+    )
     return finish()
   }
 
@@ -573,14 +599,17 @@ const FORWARD_TIMEOUT_MS = 120_000
 /** Headers that describe one hop, or that this server sets itself. */
 const HOP_HEADERS = ['connection', 'keep-alive', 'transfer-encoding', 'content-length', 'content-encoding', 'host']
 
-/** Pass a request to the full service and hand its answer back unchanged. */
-export async function forward(request: Request, target: string): Promise<Response> {
+/** Pass a request to another service (the full service, the task cloud) and hand its answer back unchanged. */
+export async function forward(request: Request, target: string, options: ForwardOptions = {}): Promise<Response> {
   const from = new URL(request.url)
   const headers = new Headers(request.headers)
-  for (const name of HOP_HEADERS) headers.delete(name)
+  for (const name of HOP_HEADERS) if (!(options.keepBodyEncoding && name === 'content-encoding')) headers.delete(name)
+  if (options.authorization) headers.set('authorization', options.authorization)
+  const prefix = options.stripPrefix
+  const path = prefix && from.pathname.startsWith(`${prefix}/`) ? from.pathname.slice(prefix.length) : from.pathname
   const hasBody = request.method !== 'GET' && request.method !== 'HEAD'
   try {
-    const answer = await fetch(`${target.replace(/\/$/, '')}${from.pathname}${from.search}`, {
+    const answer = await fetch(`${target.replace(/\/$/, '')}${path}${from.search}`, {
       method: request.method,
       headers,
       body: hasBody ? await request.arrayBuffer() : undefined,

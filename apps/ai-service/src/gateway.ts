@@ -22,6 +22,8 @@ import { openDb } from './context-store/db'
 import { OpenAIEmbeddings } from './context-store/embeddings'
 import { createHttpServer } from './http/server'
 import { HybridRetriever, MemoryStore } from './memory'
+import { createGoogleVerifier } from './web-auth/google'
+import { WebSessionStore } from './web-auth/sessions'
 import type { HealthReport } from './status/health'
 
 const env = (name: string, fallback = ''): string => (process.env[name] ?? fallback).trim()
@@ -63,6 +65,21 @@ const chatScope = new ChatScope(db)
 void chatScope.ownChatIds() // the first pass takes seconds: start it before a run asks for its memory block
 const retriever = new HybridRetriever(memoryStore, embeddings, chatScope)
 
+// Sign-in for the web app. Sessions always work (they can be issued from the
+// host with web-auth/cli.ts); Google Sign-In needs a web client id and the
+// list of addresses that may come in.
+const webSessions = new WebSessionStore(db, { ttlDays: number('WEB_AUTH_SESSION_DAYS', 90) })
+const googleClientId = env('WEB_AUTH_GOOGLE_CLIENT_ID')
+const allowedEmails = env('WEB_AUTH_ALLOWED_EMAILS')
+  .split(',')
+  .map((s) => s.trim().toLowerCase())
+  .filter(Boolean)
+const googleSignIn =
+  googleClientId && allowedEmails.length > 0
+    ? { clientId: googleClientId, allowedEmails, verify: createGoogleVerifier({ clientId: googleClientId }) }
+    : null
+const MINDWTR_CLOUD_URL = env('MINDWTR_CLOUD_URL', 'http://localhost:8787')
+
 /** /health reports the full service; when that is silent, say so instead of hanging. */
 async function workerHealth(): Promise<HealthReport> {
   const checkedAt = new Date().toISOString()
@@ -91,11 +108,12 @@ const server = createHttpServer({
   persons: null,
   healthMonitor: { check: workerHealth },
   proxyTo: WORKER_URL,
+  webAuth: { sessions: webSessions, google: googleSignIn, cloud: { url: MINDWTR_CLOUD_URL, token: MINDWTR_AUTH_TOKEN } },
   agentRuns: {
     store,
     sessions,
     sessionReviews,
-    mindwtr: new MindwtrClient({ baseUrl: env('MINDWTR_CLOUD_URL', 'http://localhost:8787'), authToken: MINDWTR_AUTH_TOKEN }),
+    mindwtr: new MindwtrClient({ baseUrl: MINDWTR_CLOUD_URL, authToken: MINDWTR_AUTH_TOKEN }),
     dailyBudgetUsd: number('AGENT_RUNS_DAILY_BUDGET_USD', 100),
     dailyQuotaPct: number('AGENT_RUNS_DAILY_QUOTA_PCT', 10),
     publicUrl: env('AI_SERVICE_PUBLIC_URL') || undefined,
@@ -113,6 +131,11 @@ const server = createHttpServer({
 
 const http = server.serve()
 console.log(`🚪 Gateway listening on :${number('HTTP_PORT', 3030)} — agent runs here, the rest → ${WORKER_URL}`)
+console.log(
+  googleSignIn
+    ? `🔐 Web sign-in: Google, ${allowedEmails.length} address(es) allowed`
+    : '🔐 Web sign-in: Google is not configured — sessions can only be issued from the host'
+)
 
 const shutdown = () => {
   http.stop()
