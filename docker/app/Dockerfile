@@ -7,19 +7,22 @@ ENV npm_config_cxxstd=gnu++20
 ENV npm_config_target="22.21.1"
 ENV npm_config_disturl="https://nodejs.org/dist"
 
-# Build-time URL + token for the AI Service (Proposals / suggestions endpoint).
-# Both are baked into the Vite bundle. Token is therefore *not secret* — anyone
-# who serves the bundle can read it. For a single-user personal deploy this is
-# acceptable; rotate when you change the public deployment.
+# Build-time URL of the AI Service (Proposals / suggestions endpoint).
+# Everything given here ends up in the Vite bundle, and the bundle is public to
+# whoever can open the page. So leave the token empty for any deployment that
+# can be reached from outside: the app then asks the person to sign in
+# (apps/desktop/src/lib/web-session.ts). A baked token is for a private local
+# stack only.
 ARG VITE_AI_SERVICE_URL=""
 ARG VITE_AI_SERVICE_TOKEN=""
 ENV VITE_AI_SERVICE_URL=$VITE_AI_SERVICE_URL
 ENV VITE_AI_SERVICE_TOKEN=$VITE_AI_SERVICE_TOKEN
 
-# Cloud sync target + token baked for prod origin (gtd.kurdy.uk → api.kurdy.uk).
-# The web app picks localhost:8787 automatically when served from localhost,
-# so only the non-localhost (prod) URL needs baking. Token is not a real
-# secret here — see apps/desktop/src/lib/cloud-target.ts.
+# Cloud sync target for a build with a baked token. The web app picks
+# localhost:8787 automatically when served from localhost, so only the
+# non-localhost URL needs baking. A signed-in build does not use it: it reaches
+# the cloud through the AI Service gateway — see
+# apps/desktop/src/lib/cloud-target.ts. The token: same rule as above.
 ARG VITE_CLOUD_URL=""
 ARG VITE_CLOUD_TOKEN=""
 ENV VITE_CLOUD_URL=$VITE_CLOUD_URL

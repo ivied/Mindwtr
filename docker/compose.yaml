@@ -37,9 +37,12 @@ services:
       dockerfile: docker/app/Dockerfile
       args:
         VITE_AI_SERVICE_URL: ${VITE_AI_SERVICE_URL:-https://ai.kurdy.uk}
-        VITE_AI_SERVICE_TOKEN: ${HTTP_AUTH_TOKEN:-}
         VITE_CLOUD_URL: ${VITE_CLOUD_URL:-https://api.kurdy.uk}
-        VITE_CLOUD_TOKEN: ${MINDWTR_CLOUD_AUTH_TOKENS:-}
+        # No tokens go into the bundle: the page is public, and so is all of
+        # its code. People sign in instead (WEB_AUTH_* below). For a private
+        # local stack a token can still be baked by setting these two in .env.
+        VITE_AI_SERVICE_TOKEN: ${VITE_AI_SERVICE_TOKEN:-}
+        VITE_CLOUD_TOKEN: ${VITE_CLOUD_TOKEN:-}
     container_name: mindwtr-app
     hostname: mindwtr-app
     restart: always
@@ -121,6 +124,14 @@ services:
       - HTTP_PORT=${HTTP_PORT:-3030}
       - HTTP_AUTH_TOKEN=${HTTP_AUTH_TOKEN:-}
       - HTTP_CORS_ORIGINS=${HTTP_CORS_ORIGINS:-http://localhost:5173}
+      # Sign-in for the web app (the gateway serves it). The client id of a
+      # Google "Web application" OAuth client and the addresses that may come
+      # in; with either one empty, sessions can only be issued from the host
+      # (apps/ai-service/src/web-auth/cli.ts). A session ends after this many
+      # days without use.
+      - WEB_AUTH_GOOGLE_CLIENT_ID=${WEB_AUTH_GOOGLE_CLIENT_ID:-}
+      - WEB_AUTH_ALLOWED_EMAILS=${WEB_AUTH_ALLOWED_EMAILS:-}
+      - WEB_AUTH_SESSION_DAYS=${WEB_AUTH_SESSION_DAYS:-90}
       # Claude Code session store, scanned to build the routing-target thread
       # registry served at /v1/threads. Points at the read-only mount below.
       - CLAUDE_PROJECTS_DIR=${CLAUDE_PROJECTS_DIR:-/app/claude-projects}

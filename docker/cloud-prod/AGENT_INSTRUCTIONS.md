@@ -243,3 +243,24 @@ The user's mail as a capture source, next to Slack and Telegram: `apps/ai-servic
 - A letter a person wrote skips the L0 pre-filter; notifications and receipts (`automated` in the capture's meta) go through it. Proposals from mail close themselves when the user answers in the same thread (answered-sweep, by `threadId`).
 - Log lines: `[gmail] <address>: N new message(s)`; `[gmail] the sign-in for <address> no longer works` means the token was revoked or expired — sign in again and restart, the service does not retry by itself.
 - The secret is the file: do not print it, do not copy it into the repository, and remove the temp copy after the sign-in.
+
+## 12. Sign-in for the web app (2026-11-27)
+
+`gtd.kurdy.uk` is a public page, and everything in its bundle is public with it. Until this date the bundle carried `HTTP_AUTH_TOKEN` and the cloud token; now it carries neither, and a person signs in.
+
+- **How it works.** The gateway (`ai-service` container) serves `/auth/*` and keeps sessions in `web_sessions` (`context.db`, hashed tokens). The browser signs in with Google, gets a session token and sends it as a bearer token: to `/v1/*`, where it is accepted next to `HTTP_AUTH_TOKEN`, and to `/cloud/*`, which the gateway passes to `mindwtr-cloud` with the service's own cloud token. `mindwtr-cloud` knows nothing about sessions. Code: `apps/ai-service/src/web-auth/`, `apps/desktop/src/lib/web-session.ts`.
+- **Machines are untouched**: the agent runner, capture-agent, the Slack extension, the desktop and mobile apps keep their tokens and their addresses (`api.kurdy.uk` still answers the cloud token directly).
+- **Settings** in `docker/.env`: `WEB_AUTH_GOOGLE_CLIENT_ID` (an OAuth client of type "Web application" whose JavaScript origin is the web app's address — not the "Desktop app" client the mail channel uses), `WEB_AUTH_ALLOWED_EMAILS` (comma-separated), `WEB_AUTH_SESSION_DAYS` (default 90, counted from the last use). After changing them: `docker compose up -d ai-service` from the clone — the worker does not read them. The gateway logs `🔐 Web sign-in: Google, N address(es) allowed` at start.
+- **The web build must have no token**: `VITE_AI_SERVICE_TOKEN` / `VITE_CLOUD_TOKEN` stay unset in `docker/.env`. A bundle built with a token skips the sign-in screen and publishes the token again.
+- **Sessions from the host** — to see who is signed in, to end a session, or to let someone in when Google Sign-In does not work:
+
+  ```bash
+  docker exec ai-service bun run apps/ai-service/src/web-auth/cli.ts list
+  docker exec ai-service bun run apps/ai-service/src/web-auth/cli.ts issue <email>   # prints a code once
+  docker exec ai-service bun run apps/ai-service/src/web-auth/cli.ts revoke <session-id>
+  docker exec ai-service bun run apps/ai-service/src/web-auth/cli.ts revoke-all
+  ```
+
+  The code from `issue` goes into "Войти по коду с сервера" on the sign-in screen. It is a credential: do not paste it into chats or files.
+- **Web sync now depends on the gateway**: while `ai-service` restarts, the page keeps working on its local copy and syncs when the gateway is back.
+- Log lines: `[web-auth] <address> signed in`, `[web-auth] sign-in refused: <address> is not on the list`.
