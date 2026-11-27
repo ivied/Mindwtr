@@ -10,6 +10,7 @@
 #   scripts/prod-deploy.sh <ref>           deploy a branch, tag or commit
 #   scripts/prod-deploy.sh --web [<ref>]   also rebuild the web bundle (7–10 min)
 #   scripts/prod-deploy.sh --build [<ref>] also rebuild the ai-service image
+#   scripts/prod-deploy.sh --keep-worker   restart only the gateway (ai-service)
 #   scripts/prod-deploy.sh --dry-run       show what would happen
 #
 # What it does, depending on what changed between the deployed commit and the
@@ -20,6 +21,10 @@
 #   agent-runner            restart the runner, if no run is running or queued
 #   desktop / web image     only with --web
 # A failed typecheck or test puts the clone back on the previous commit.
+#
+# --keep-worker is for a change that lives in the gateway alone (agent runs,
+# web sign-in): ai-worker keeps running the code and settings it started with,
+# and keeps its in-memory batcher queue, which a restart would drop.
 #
 # Uncommitted changes are never deployed. GTD_PROD_DIR overrides the location.
 
@@ -32,13 +37,15 @@ REF="HEAD"
 WEB=0
 BUILD=0
 DRY=0
+KEEP_WORKER=0
 
 for arg in "$@"; do
   case "$arg" in
     --web) WEB=1 ;;
     --build) BUILD=1 ;;
     --dry-run) DRY=1 ;;
-    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --keep-worker) KEEP_WORKER=1 ;;
+    -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "unknown option: $arg" >&2; exit 2 ;;
     *) REF="$arg" ;;
   esac
@@ -85,7 +92,7 @@ touches '^(apps/desktop/|packages/core/|docker/app/)' && WEBSRC=1
 touches '^(apps/cloud/|docker/cloud/)' && CLOUD=1
 
 if [[ $DRY -eq 1 ]]; then
-  say "dry run: deps=$DEPS service=$SERVICE compose=$COMPOSE image=$BUILD runner=$RUNNER web=$WEBSRC (build: $WEB) cloud=$CLOUD"
+  say "dry run: deps=$DEPS service=$SERVICE compose=$COMPOSE image=$BUILD runner=$RUNNER web=$WEBSRC (build: $WEB) cloud=$CLOUD keep-worker=$KEEP_WORKER"
   exit 0
 fi
 
@@ -137,7 +144,19 @@ if [[ $BUILD -eq 1 ]]; then
   compose build ai-worker
 fi
 
-if [[ $BUILD -eq 1 || $COMPOSE -eq 1 ]]; then
+if [[ $KEEP_WORKER -eq 1 && $BUILD -eq 1 ]]; then
+  die "--keep-worker cannot go with an image build: both containers run the same image (the checkout is already on the new commit; rerun without it)"
+fi
+if [[ $KEEP_WORKER -eq 1 && ( $COMPOSE -eq 1 || $SERVICE -eq 1 ) ]]; then
+  if [[ $COMPOSE -eq 1 ]]; then
+    say "recreating ai-service (the gateway); ai-worker is left running"
+    compose up -d --no-deps ai-service
+  else
+    say "restarting ai-service (the gateway); ai-worker is left running"
+    compose restart ai-service
+  fi
+  echo "note: ai-worker still runs the code and settings it started with; it picks up this commit at its next restart"
+elif [[ $BUILD -eq 1 || $COMPOSE -eq 1 ]]; then
   say "recreating ai-worker and ai-service"
   compose up -d ai-worker ai-service
 elif [[ $SERVICE -eq 1 ]]; then

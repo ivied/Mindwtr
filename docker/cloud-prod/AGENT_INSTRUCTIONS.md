@@ -45,7 +45,10 @@ scripts/prod-deploy.sh            # HEAD of this checkout
 scripts/prod-deploy.sh main       # or a branch / tag / commit
 scripts/prod-deploy.sh --dry-run  # what would happen
 scripts/prod-deploy.sh --web      # also rebuild the web bundle (7–10 min)
+scripts/prod-deploy.sh --keep-worker  # restart only the gateway; ai-worker keeps running
 ```
+
+`--keep-worker` is for a change that lives in the gateway alone (agent runs, web sign-in). A restart of `ai-worker` drops its in-memory batcher queue — the captures waiting there are never looked at for proposals — so when that queue is long (`GET /v1/backfill/proposals` → `pending`) and the worker does not need the change, leave it running. It picks the commit up at its next restart.
 
 The script moves the clone to the commit and does what the diff calls for: `bun install` when dependencies changed; typecheck + tests, then a restart of `ai-worker` and `ai-service`, when `apps/ai-service` or `packages/core` changed (`up -d` when `compose.yaml` did; an image build when dependencies or `docker/ai-service/` did); a runner restart when `apps/agent-runner` changed and no run is running or queued. A failed typecheck or test puts the clone back on the previous commit and restarts nothing. Uncommitted changes are never deployed. Never edit files in `~/gtd-prod` by hand — the script refuses to deploy over local edits there.
 
@@ -250,7 +253,7 @@ The user's mail as a capture source, next to Slack and Telegram: `apps/ai-servic
 
 - **How it works.** The gateway (`ai-service` container) serves `/auth/*` and keeps sessions in `web_sessions` (`context.db`, hashed tokens). The browser signs in with Google, gets a session token and sends it as a bearer token: to `/v1/*`, where it is accepted next to `HTTP_AUTH_TOKEN`, and to `/cloud/*`, which the gateway passes to `mindwtr-cloud` with the service's own cloud token. `mindwtr-cloud` knows nothing about sessions. Code: `apps/ai-service/src/web-auth/`, `apps/desktop/src/lib/web-session.ts`.
 - **Machines are untouched**: the agent runner, capture-agent, the Slack extension, the desktop and mobile apps keep their tokens and their addresses (`api.kurdy.uk` still answers the cloud token directly).
-- **Settings** in `docker/.env`: `WEB_AUTH_GOOGLE_CLIENT_ID` (an OAuth client of type "Web application" whose JavaScript origin is the web app's address — not the "Desktop app" client the mail channel uses), `WEB_AUTH_ALLOWED_EMAILS` (comma-separated), `WEB_AUTH_SESSION_DAYS` (default 90, counted from the last use). After changing them: `docker compose up -d ai-service` from the clone — the worker does not read them. The gateway logs `🔐 Web sign-in: Google, N address(es) allowed` at start.
+- **Settings** in `docker/.env`: `WEB_AUTH_GOOGLE_CLIENT_ID` (an OAuth client of type "Web application" whose JavaScript origin is the web app's address — not the "Desktop app" client the mail channel uses), `WEB_AUTH_ALLOWED_EMAILS` (comma-separated), `WEB_AUTH_SESSION_DAYS` (default 90, counted from the last use). After changing them: `docker compose up -d --no-deps ai-service` from the clone — the worker does not read them, and without `--no-deps` compose would recreate it too. The gateway logs `🔐 Web sign-in: Google, N address(es) allowed` at start.
 - **The web build must have no token**: `VITE_AI_SERVICE_TOKEN` / `VITE_CLOUD_TOKEN` stay unset in `docker/.env`. A bundle built with a token skips the sign-in screen and publishes the token again.
 - **Sessions from the host** — to see who is signed in, to end a session, or to let someone in when Google Sign-In does not work:
 
