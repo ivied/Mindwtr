@@ -76,8 +76,19 @@ export interface MailAddress {
 // ── Parsing ─────────────────────────────────────────────────────────────────
 
 function decodeBytes(bytes: Uint8Array, charset: string): string {
+  const declared = charset.trim().toLowerCase() || 'utf-8'
+  // Mail systems often declare iso-8859-1 and send UTF-8. Accented text in a
+  // single-byte charset is practically never valid UTF-8, so when the bytes
+  // decode as UTF-8 they are UTF-8.
+  if (declared !== 'utf-8' && declared !== 'utf8' && bytes.some((b) => b > 0x7f)) {
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    } catch {
+      // Really is the declared charset.
+    }
+  }
   try {
-    return new TextDecoder(charset.trim().toLowerCase() || 'utf-8').decode(bytes)
+    return new TextDecoder(declared).decode(bytes)
   } catch {
     return new TextDecoder('utf-8').decode(bytes)
   }
@@ -177,10 +188,18 @@ function findPart(part: GmailPart | undefined, mimeType: string): GmailPart | nu
   return null
 }
 
+/** Some billing systems put the HTML letter into the part they label text/plain. */
+function looksLikeHtml(text: string): boolean {
+  return (text.match(/<\/?(?:div|p|table|tr|td|span|br|a|img|html|body|h[1-6]|ul|li)\b[^>]*>/gi)?.length ?? 0) >= 3
+}
+
 /** The letter's text: the plain part when there is one, otherwise the HTML part without markup. */
 export function extractBody(payload: GmailPart | undefined): string {
   const plain = findPart(payload, 'text/plain')
-  if (plain) return partText(plain)
+  if (plain) {
+    const text = partText(plain)
+    return looksLikeHtml(text) ? htmlToText(text) : text
+  }
   const html = findPart(payload, 'text/html')
   return html ? htmlToText(partText(html)) : ''
 }

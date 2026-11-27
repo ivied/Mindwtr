@@ -107,6 +107,28 @@ describe('body extraction', () => {
     expect(htmlToText('a &#233; &#x1F600; &unknown;')).toBe('a é 😀 &unknown;')
   })
 
+  it('strips markup that a sender put into the plain part, and leaves a stray tag in real plain text', () => {
+    const fake = "Header\n<div><p>Estimada familia, ponemos a su disposición:</p><table><tr><td><img src='http://example.org/t.png'>Factura 1</td></tr></table></div>"
+    const text = extractBody({ mimeType: 'text/plain', body: { data: b64(fake) } })
+    expect(text).not.toContain('<')
+    expect(text).toContain('Estimada familia, ponemos a su disposición:')
+    expect(text).toContain('Factura 1')
+
+    const real = 'Use the <br> tag for a line break, write to Alice <alice@example.org>'
+    expect(extractBody({ mimeType: 'text/plain', body: { data: b64(real) } })).toBe(real)
+  })
+
+  it('decodes UTF-8 bytes that were declared as a single-byte charset', () => {
+    const part = (bytes: Buffer): GmailPart => ({
+      mimeType: 'text/plain',
+      headers: [{ name: 'Content-Type', value: 'text/plain; charset=iso-8859-1' }],
+      body: { data: bytes.toString('base64url') },
+    })
+    expect(extractBody(part(Buffer.from('a su disposición', 'utf8')))).toBe('a su disposición')
+    // Genuine iso-8859-1 is not valid UTF-8 and keeps its declared charset.
+    expect(extractBody(part(Buffer.from([0x64, 0x69, 0x73, 0x70, 0x6f, 0x73, 0x69, 0x63, 0x69, 0xf3, 0x6e])))).toBe('disposición')
+  })
+
   it('reads the charset of a part', () => {
     const data = Buffer.from([0x53, 0x65, 0xf1, 0x6f, 0x72]).toString('base64url')
     expect(
