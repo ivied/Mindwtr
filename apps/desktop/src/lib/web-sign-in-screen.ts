@@ -152,6 +152,7 @@ export function showSignInScreen(): Promise<void> {
             try {
                 const clientId = await fetchGoogleClientId();
                 if (!clientId) {
+                    buttonSlot.style.display = 'none';
                     say(TEXT.noGoogle);
                     showCodeForm();
                     return;
