@@ -7,11 +7,12 @@
  * Inbox zone stays hidden.
  */
 
+import { aiServiceToken } from './web-session';
+
 const BASE_URL = String(import.meta.env.VITE_AI_SERVICE_URL ?? '').replace(/\/$/, '');
-const TOKEN = String(import.meta.env.VITE_AI_SERVICE_TOKEN ?? '').trim();
 
 export function isAgentRunsAvailable(): boolean {
-    return Boolean(BASE_URL && TOKEN);
+    return Boolean(BASE_URL && aiServiceToken());
 }
 
 export type AgentRunState =
@@ -165,10 +166,10 @@ export interface AgentRunList {
 export type ReplyKind = 'answer' | 'approve' | 'reject' | 'message' | 'resume';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-    if (!BASE_URL || !TOKEN) throw new Error('AI Service не настроен (VITE_AI_SERVICE_URL / TOKEN)');
+    if (!BASE_URL || !aiServiceToken()) throw new Error('AI Service не настроен (VITE_AI_SERVICE_URL / TOKEN)');
     const res = await fetch(`${BASE_URL}${path}`, {
         ...init,
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}`, ...(init?.headers ?? {}) },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aiServiceToken()}`, ...(init?.headers ?? {}) },
     });
     if (!res.ok) {
         const body = (await res.json().catch(() => null)) as { error?: string } | null;

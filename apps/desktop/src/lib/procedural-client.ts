@@ -6,6 +6,8 @@
  * the AI Playbook view hides itself.
  */
 
+import { aiServiceToken } from './web-session';
+
 export type AppliesTo =
     | 'universal'
     | 'openclaw-only'
@@ -49,21 +51,20 @@ export interface ProceduralStats {
 }
 
 const BASE_URL = String(import.meta.env.VITE_AI_SERVICE_URL ?? '').replace(/\/$/, '');
-const TOKEN = String(import.meta.env.VITE_AI_SERVICE_TOKEN ?? '').trim();
 
 export function isProceduralAvailable(): boolean {
-    return Boolean(BASE_URL && TOKEN);
+    return Boolean(BASE_URL && aiServiceToken());
 }
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-    if (!BASE_URL || !TOKEN) {
+    if (!BASE_URL || !aiServiceToken()) {
         throw new Error('AI Service is not configured (VITE_AI_SERVICE_URL/TOKEN missing)');
     }
     const res = await fetch(`${BASE_URL}${path}`, {
         ...init,
         headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${TOKEN}`,
+            Authorization: `Bearer ${aiServiceToken()}`,
             ...(init?.headers ?? {}),
         },
     });
