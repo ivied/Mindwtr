@@ -209,6 +209,36 @@ describe('the task cloud for a signed-in browser', () => {
     expect(res.headers.get('access-control-expose-headers')?.toLowerCase()).toContain('etag')
   })
 
+  it('reports the size of the data on HEAD, over a real connection', async () => {
+    const sized = Bun.serve({ port: 0, fetch: () => new Response(null, { headers: { 'content-length': '1534335', etag: '"rev-8"' } }) })
+    const sessions = new WebSessionStore(new Database(':memory:'))
+    const front = Bun.serve({
+      port: 0,
+      fetch: createHttpServer({
+        port: 0,
+        authToken: SERVICE_TOKEN,
+        capture: async () => {
+          throw new Error('not here')
+        },
+        contextStore: null,
+        proposals: null,
+        persons: null,
+        proxyTo: `http://127.0.0.1:${worker.port}`,
+        webAuth: { sessions, google: null, cloud: { url: `http://127.0.0.1:${sized.port}`, token: CLOUD_TOKEN } },
+      }).handler,
+    })
+    try {
+      const { token } = sessions.create('owner@example.com')
+      const res = await fetch(`http://127.0.0.1:${front.port}/cloud/v1/data`, { method: 'HEAD', headers: { authorization: `Bearer ${token}` } })
+      expect(res.status).toBe(200)
+      expect(res.headers.get('content-length')).toBe('1534335')
+      expect(res.headers.get('etag')).toBe('"rev-8"')
+    } finally {
+      front.stop(true)
+      sized.stop(true)
+    }
+  })
+
   it('passes a compressed body on as it came', async () => {
     const { call, session } = gateway()
     const token = await session()

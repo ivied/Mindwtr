@@ -618,6 +618,10 @@ export async function forward(request: Request, target: string, options: Forward
     })
     const out = new Headers(answer.headers)
     for (const name of HOP_HEADERS) out.delete(name)
+    // A HEAD answer has no body to measure: its length is the one thing the
+    // caller asked for, so it is passed on as the target reported it.
+    const length = answer.headers.get('content-length')
+    if (request.method === 'HEAD' && length && !answer.headers.get('content-encoding')) out.set('content-length', length)
     // CORS is answered here; two sets of these headers confuse browsers.
     for (const name of [...out.keys()]) if (name.startsWith('access-control-')) out.delete(name)
     return new Response(answer.body, { status: answer.status, headers: out })
