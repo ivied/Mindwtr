@@ -486,7 +486,7 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
             aria-label={t('status.done')}
             className={cn(
                 "text-emerald-400 hover:text-emerald-300 p-1 rounded hover:bg-emerald-500/20",
-                isInboxItem && "opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity",
+                isInboxItem && "opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity max-md:hidden",
             )}
         >
             <Check className="w-4 h-4" />
@@ -516,7 +516,8 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                     <div
                         className={cn(
                             "flex items-center gap-1 mt-1 shrink-0",
-                            actionsOverlay && dragHandle && "-ml-2"
+                            actionsOverlay && dragHandle && "-ml-2",
+                            isInboxItem && !dragHandle && "max-md:hidden"
                         )}
                     >
                         {dragHandle}
@@ -728,7 +729,7 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                     onClick={(e) => e.stopPropagation()}
                 >
                     {showActionTags && (
-                        <div className="flex items-center gap-1 max-w-[240px] overflow-hidden">
+                        <div className="flex items-center gap-1 max-w-[240px] overflow-hidden max-md:hidden">
                             {task.tags.slice(0, 2).map((tag) => (
                                 <MetadataBadge
                                     key={tag}
@@ -762,6 +763,8 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                             className={cn(
                                 "p-1.5 rounded-full transition-colors",
                                 !focusToggle.alwaysVisible && "opacity-0 group-hover:opacity-100 focus:opacity-100",
+                                // No hover on a phone: a focused task keeps its star, the rest use the menu.
+                                focusToggle.isFocused || focusToggle.alwaysVisible ? "max-md:opacity-100" : "max-md:hidden",
                                 focusToggle.isFocused
                                     ? "text-yellow-500 hover:bg-yellow-100 dark:hover:bg-yellow-900/30"
                                     : focusToggle.canToggle
@@ -781,7 +784,7 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                             aria-expanded={quickActionsOpen}
                             aria-label={moreOptionsLabel}
                             title={moreOptionsLabel}
-                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-muted-foreground hover:text-foreground p-1 rounded hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-muted-foreground hover:text-foreground p-1 rounded hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 max-md:opacity-100 max-md:-my-1.5 max-md:-mr-2 max-md:p-3"
                         >
                             <MoreHorizontal className="w-4 h-4" />
                         </button>
@@ -793,7 +796,7 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                                 onClick={onDuplicate}
                                 aria-label={t('taskEdit.duplicateTask')}
                                 title={t('taskEdit.duplicateTask')}
-                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-muted-foreground hover:text-foreground p-1 rounded hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-muted-foreground hover:text-foreground p-1 rounded hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 max-md:opacity-100 max-md:p-2"
                             >
                                 <Copy className="w-4 h-4" />
                             </button>
@@ -802,14 +805,14 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                                 onClick={() => onStatusChange('next')}
                                 aria-label={t('waiting.moveToNext')}
                                 title={t('waiting.moveToNext')}
-                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-muted-foreground hover:text-foreground p-1 rounded hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-muted-foreground hover:text-foreground p-1 rounded hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 max-md:opacity-100 max-md:p-2"
                             >
                                 <RotateCcw className="w-4 h-4" />
                             </button>
                             <button
                                 onClick={onDelete}
                                 aria-label={t('task.aria.delete')}
-                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-muted-foreground hover:text-muted-foreground/70 p-1 rounded hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-muted-foreground hover:text-muted-foreground/70 p-1 rounded hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 max-md:opacity-100 max-md:p-2"
                             >
                                 <Trash2 className="w-4 h-4" />
                             </button>
@@ -827,7 +830,7 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                                     }
                                     onStatusChange(nextStatus);
                                 }}
-                                    className="text-[11px] font-medium px-2.5 py-0.5 rounded-full cursor-pointer appearance-none bg-primary/10 text-blue-700 border-none hover:bg-primary/15 focus:outline-none focus:ring-2 focus:ring-primary/40 dark:text-primary"
+                                    className="text-[11px] font-medium px-2.5 py-0.5 rounded-full cursor-pointer appearance-none bg-primary/10 text-blue-700 border-none hover:bg-primary/15 focus:outline-none focus:ring-2 focus:ring-primary/40 dark:text-primary max-md:hidden"
                                 >
                                     <option value="inbox">{t('status.inbox')}</option>
                                     <option value="next">{t('status.next')}</option>

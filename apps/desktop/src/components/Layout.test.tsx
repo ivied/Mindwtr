@@ -445,3 +445,61 @@ describe('Layout sync security warning', () => {
         }
     });
 });
+
+describe('Layout on a phone', () => {
+    const originalMatchMedia = window.matchMedia;
+
+    beforeEach(() => {
+        window.matchMedia = ((query: string) => ({
+            matches: query.includes('max-width'),
+            media: query,
+            onchange: null,
+            addEventListener: () => undefined,
+            removeEventListener: () => undefined,
+            addListener: () => undefined,
+            removeListener: () => undefined,
+            dispatchEvent: () => false,
+        })) as unknown as typeof window.matchMedia;
+    });
+
+    afterEach(() => {
+        window.matchMedia = originalMatchMedia;
+    });
+
+    it('keeps the sidebar out of the way until the menu button opens it as a drawer', () => {
+        act(() => {
+            useTaskStore.setState((state) => ({
+                ...state,
+                settings: { ...state.settings, sidebarCollapsed: true },
+            }));
+        });
+        const onViewChange = vi.fn();
+        const { container, getByRole } = renderLayout('inbox', onViewChange);
+        const sidebar = container.querySelector('aside') as HTMLElement;
+
+        expect(sidebar).toHaveAttribute('inert');
+        expect(sidebar).toHaveClass('max-md:-translate-x-full');
+
+        fireEvent.click(getByRole('button', { name: 'Menu' }));
+
+        expect(sidebar).not.toHaveAttribute('inert');
+        expect(sidebar).toHaveClass('max-md:translate-x-0');
+        // The drawer is the full sidebar even when the desktop rail is collapsed.
+        expect(sidebar).toHaveClass('w-64');
+
+        fireEvent.click(container.querySelector('[data-sidebar-item][data-view="projects"]') as HTMLElement);
+
+        expect(onViewChange).toHaveBeenCalledWith('projects');
+        expect(sidebar).toHaveAttribute('inert');
+    });
+
+    it('closes the drawer from the scrim', () => {
+        const { container, getByRole } = renderLayout();
+
+        fireEvent.click(getByRole('button', { name: 'Menu' }));
+        fireEvent.click(container.querySelector('[data-mobile-drawer-scrim]') as HTMLElement);
+
+        expect(container.querySelector('aside')).toHaveAttribute('inert');
+        expect(container.querySelector('[data-mobile-drawer-scrim]')).toBeNull();
+    });
+});

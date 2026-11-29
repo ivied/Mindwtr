@@ -582,8 +582,8 @@ export function TaskItemEditor({
                 )}
             </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-                <div className="relative">
+            <div className="flex flex-wrap items-center gap-2 pt-1 max-md:border-t max-md:border-border max-md:pt-3 max-md:[&_button]:min-h-10 max-md:[&_button]:px-4 max-md:[&_button]:text-sm">
+                <div className="relative max-md:hidden">
                     <button
                         type="button"
                         aria-label={taskEditorLayoutHelpLabel}

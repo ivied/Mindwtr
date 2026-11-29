@@ -1,4 +1,4 @@
-import React, { memo, useState, useMemo, useDeferredValue, useEffect, useRef, useCallback } from 'react';
+import React, { memo, useState, useMemo, useDeferredValue, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ChevronDown, ChevronRight, HelpCircle } from 'lucide-react';
 import {
@@ -44,6 +44,7 @@ import { usePerformanceMonitor } from '../../hooks/usePerformanceMonitor';
 import { checkBudget } from '../../config/performanceBudgets';
 import { useListViewOptimizations } from '../../hooks/useListViewOptimizations';
 import { usePersistedViewState } from '../../hooks/usePersistedViewState';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { dispatchNavigateEvent } from '../../lib/navigation-events';
 import { reportError } from '../../lib/report-error';
 import { AREA_FILTER_ALL, AREA_FILTER_NONE, projectMatchesAreaFilter, resolveAreaFilter, taskMatchesAreaFilter } from '@mindwtr/core';
@@ -671,9 +672,42 @@ export const ListView = memo(function ListView({ title, statusFilter, assignedTo
     }, [showToast, t, updateProject]);
 
     const shouldVirtualize = !isListGrouping && filteredTasks.length > LIST_VIRTUALIZATION_THRESHOLD;
+    // On a phone the header scrolls away with the list: the page (<main>) is the scroller,
+    // and the virtualizer is told how far below its top the rows start.
+    const isMobile = useIsMobile();
+    const virtualRowsRef = useRef<HTMLDivElement>(null);
+    const [pageScrollMargin, setPageScrollMargin] = useState(0);
+    const getPageScrollElement = useCallback(
+        () => listScrollRef.current?.closest<HTMLElement>('[data-main-content]') ?? null,
+        [],
+    );
+    const usePageScroll = isMobile && shouldVirtualize;
+    useLayoutEffect(() => {
+        if (!usePageScroll) {
+            setPageScrollMargin(0);
+            return;
+        }
+        const rows = virtualRowsRef.current;
+        const scroller = getPageScrollElement();
+        if (!rows || !scroller) return;
+        const measure = () => {
+            const next = Math.round(
+                rows.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop,
+            );
+            setPageScrollMargin((prev) => (prev === next ? prev : next));
+        };
+        measure();
+        if (typeof ResizeObserver === 'undefined') return;
+        // Anything above the rows (controls, agents, quick add) changing height moves them.
+        const observer = new ResizeObserver(measure);
+        const listRoot = listScrollRef.current?.parentElement;
+        if (listRoot) observer.observe(listRoot);
+        return () => observer.disconnect();
+    }, [getPageScrollElement, usePageScroll, showEmptyState]);
     const rowVirtualizer = useVirtualizer({
         count: shouldVirtualize ? filteredTasks.length : 0,
-        getScrollElement: () => listScrollRef.current,
+        getScrollElement: () => (usePageScroll ? getPageScrollElement() : listScrollRef.current),
+        scrollMargin: usePageScroll ? pageScrollMargin : 0,
         estimateSize: () => (isCompact ? 90 : LIST_VIRTUAL_ROW_ESTIMATE),
         overscan: Math.max(2, Math.ceil(LIST_VIRTUAL_OVERSCAN / LIST_VIRTUAL_ROW_ESTIMATE)),
         getItemKey: (index) => filteredTasks[index]?.id ?? index,
@@ -947,7 +981,7 @@ export const ListView = memo(function ListView({ title, statusFilter, assignedTo
 
     return (
         <ErrorBoundary>
-            <div className="flex h-full flex-col">
+            <div className="flex h-full flex-col max-md:block max-md:h-auto">
                 <ListControlsPanel
                     title={title}
                     t={t}
@@ -1113,7 +1147,7 @@ export const ListView = memo(function ListView({ title, statusFilter, assignedTo
                 />
             <div
                 ref={listScrollRef}
-                className="flex-1 min-h-0 overflow-y-auto pt-3"
+                className="flex-1 min-h-0 overflow-y-auto pt-3 max-md:overflow-visible"
                 role="list"
                 aria-label={t('list.tasks') || 'Task list'}
             >
@@ -1133,7 +1167,7 @@ export const ListView = memo(function ListView({ title, statusFilter, assignedTo
                         t={t}
                     />
                 ) : shouldVirtualize ? (
-                    <div style={{ height: totalHeight, position: 'relative' }}>
+                    <div ref={virtualRowsRef} style={{ height: totalHeight, position: 'relative' }}>
                         {virtualRows.map((virtualRow) => {
                             const task = filteredTasks[virtualRow.index];
                             if (!task) return null;
@@ -1147,7 +1181,7 @@ export const ListView = memo(function ListView({ title, statusFilter, assignedTo
                                         top: 0,
                                         left: 0,
                                         width: '100%',
-                                        transform: `translateY(${virtualRow.start}px)`,
+                                        transform: `translateY(${virtualRow.start - rowVirtualizer.options.scrollMargin}px)`,
                                     }}
                                 >
                                     <div className={cn(isCompact ? "pb-1" : "pb-1.5")}>

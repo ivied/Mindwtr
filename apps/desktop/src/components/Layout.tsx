@@ -26,6 +26,8 @@ import {
     Radar,
     Plus,
     RefreshCw,
+    Menu,
+    X,
     type LucideIcon,
 } from 'lucide-react';
 import { isProceduralAvailable } from '../lib/procedural-client';
@@ -38,6 +40,8 @@ import { useLanguage } from '../contexts/language-context';
 import { useUiStore } from '../store/ui-store';
 import { useObsidianStore } from '../store/obsidian-store';
 import { reportError } from '../lib/report-error';
+import { useIsMobile } from '../hooks/useIsMobile';
+import { useBackButtonClose } from '../hooks/useBackButtonClose';
 import { ToastHost } from './ToastHost';
 import { AREA_FILTER_ALL, resolveAreaFilter, taskMatchesAreaFilter } from '@mindwtr/core';
 import { SyncService } from '../lib/sync-service';
@@ -104,7 +108,12 @@ export function Layout({ children, currentView, onViewChange }: LayoutProps) {
         setError: state.setError,
     }), shallow);
     const { t } = useLanguage();
-    const isCollapsed = settings?.sidebarCollapsed ?? false;
+    // On a phone the sidebar is a drawer over the content: always full, never the icon rail.
+    const isMobile = useIsMobile();
+    const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+    const closeDrawer = useCallback(() => setIsDrawerOpen(false), []);
+    useBackButtonClose(isMobile && isDrawerOpen, closeDrawer);
+    const isCollapsed = !isMobile && (settings?.sidebarCollapsed ?? false);
     const calendarDragNavTimeoutRef = useRef<number | null>(null);
     const isFocusMode = useUiStore((state) => state.isFocusMode);
     const showToast = useUiStore((state) => state.showToast);
@@ -443,6 +452,9 @@ export function Layout({ children, currentView, onViewChange }: LayoutProps) {
     const searchTitleLabel = tFallback(t, 'search.title', 'Search');
     const searchScopeLabel = tFallback(t, 'search.scopeHint', 'Tasks, projects, people');
 
+    const menuLabel = tFallback(t, 'tab.menu', 'Menu');
+    const closeLabel = tFallback(t, 'common.close', 'Close');
+
     const savedSearches = settings?.savedSearches || [];
 
     const toggleSidebar = () => {
@@ -541,6 +553,24 @@ export function Layout({ children, currentView, onViewChange }: LayoutProps) {
         };
     }, [refreshCleartextSyncWarning]);
 
+    const navigateFromSidebar = (view: string) => {
+        closeDrawer();
+        onViewChange(view);
+    };
+
+    useEffect(() => {
+        if (!isMobile) setIsDrawerOpen(false);
+    }, [isMobile]);
+
+    useEffect(() => {
+        if (!isDrawerOpen) return;
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') setIsDrawerOpen(false);
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [isDrawerOpen]);
+
     const handleAreaFilterChange = (value: string) => {
         updateSettings({ filters: { ...(settings?.filters ?? {}), areaId: value } })
             .catch((error) => reportError('Failed to update area filter', error));
@@ -548,19 +578,67 @@ export function Layout({ children, currentView, onViewChange }: LayoutProps) {
 
 
     return (
-        <div className="flex h-screen overflow-hidden bg-background text-foreground">
+        <div className="flex h-screen supports-[height:100dvh]:h-dvh overflow-hidden bg-background text-foreground max-md:flex-col">
             <a
                 href="#main-content"
                 className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:px-3 focus:py-2 focus:rounded-md focus:bg-primary focus:text-primary-foreground"
             >
                 {tFallback(t, 'accessibility.skipToContent', 'Skip to content')}
             </a>
+            {/* Phone: a slim top bar opens the sidebar as a drawer */}
+            {isMobile && !isFocusMode && (
+                <header className="flex h-12 shrink-0 items-center gap-1 border-b border-border bg-card px-1.5 md:hidden" data-mobile-top-bar>
+                    <button
+                        type="button"
+                        onClick={() => setIsDrawerOpen(true)}
+                        className="inline-flex h-10 w-10 items-center justify-center rounded-md text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                        aria-label={menuLabel}
+                        aria-expanded={isDrawerOpen}
+                        aria-controls="app-sidebar"
+                        data-mobile-menu-button
+                    >
+                        <Menu className="h-5 w-5" aria-hidden="true" />
+                    </button>
+                    <img src="/logo.png" alt="" className="ml-1 h-6 w-6 rounded-md" />
+                    <span className="min-w-0 flex-1 truncate text-sm font-semibold tracking-tight">{t('app.name')}</span>
+                    <button
+                        type="button"
+                        onClick={triggerSearch}
+                        className="inline-flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                        aria-label={searchTitleLabel}
+                    >
+                        <Search className="h-5 w-5" aria-hidden="true" />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={triggerInboxCapture}
+                        className="inline-flex h-10 w-10 items-center justify-center rounded-md text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                        aria-label={inboxCaptureLabel}
+                    >
+                        <Plus className="h-5 w-5" aria-hidden="true" />
+                    </button>
+                </header>
+            )}
+            {isMobile && !isFocusMode && isDrawerOpen && (
+                <div
+                    className="fixed inset-0 z-30 bg-black/40 md:hidden"
+                    onClick={closeDrawer}
+                    aria-hidden="true"
+                    data-mobile-drawer-scrim
+                />
+            )}
             {/* Sidebar */}
             {!isFocusMode && (
-                <aside className={cn(
-                    "border-r border-border bg-card flex flex-col transition-all duration-150",
-                    isCollapsed ? "w-16 p-2" : "w-64 px-3 pt-5 pb-3"
-                )}>
+                <aside
+                    id="app-sidebar"
+                    inert={isMobile && !isDrawerOpen}
+                    className={cn(
+                        "border-r border-border bg-card flex flex-col transition-all duration-150",
+                        isCollapsed ? "w-16 p-2" : "w-64 px-3 pt-5 pb-3",
+                        "max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-[min(18rem,86vw)]",
+                        isDrawerOpen ? "max-md:translate-x-0 max-md:shadow-2xl" : "max-md:-translate-x-full"
+                    )}
+                >
                 <div className={cn("flex items-center gap-2 px-1.5 mb-6", isCollapsed && "justify-center")}>
                     {!isCollapsed && (
                         <img
@@ -571,21 +649,24 @@ export function Layout({ children, currentView, onViewChange }: LayoutProps) {
                     )}
                     {!isCollapsed && <h1 className="text-base font-semibold tracking-tight">{t('app.name')}</h1>}
                     <button
-                        onClick={toggleSidebar}
+                        onClick={isMobile ? closeDrawer : toggleSidebar}
                         className={cn(
                             "ml-auto p-1 rounded-md hover:bg-accent transition-colors text-muted-foreground focus-visible:ring-2 focus-visible:ring-primary/40",
+                            "max-md:-mr-1 max-md:inline-flex max-md:h-10 max-md:w-10 max-md:items-center max-md:justify-center",
                             isCollapsed && "ml-0"
                         )}
-                        title={t('keybindings.toggleSidebar')}
-                        aria-label={t('keybindings.toggleSidebar')}
+                        title={isMobile ? closeLabel : t('keybindings.toggleSidebar')}
+                        aria-label={isMobile ? closeLabel : t('keybindings.toggleSidebar')}
                     >
-                        {isCollapsed ? <ChevronsRight className="w-4 h-4" /> : <ChevronsLeft className="w-4 h-4" />}
+                        {isMobile
+                            ? <X className="h-5 w-5" />
+                            : isCollapsed ? <ChevronsRight className="w-4 h-4" /> : <ChevronsLeft className="w-4 h-4" />}
                     </button>
                 </div>
 
                 {/* Search Button */}
                 <button
-                    onClick={triggerSearch}
+                    onClick={() => { closeDrawer(); triggerSearch(); }}
                     className={cn(
                         "w-full flex items-center gap-2.5 px-2.5 py-2 mb-4 rounded-md border border-border/70 bg-background/60 text-[13px] font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-primary/40",
                         isCollapsed && "justify-center px-2"
@@ -600,13 +681,13 @@ export function Layout({ children, currentView, onViewChange }: LayoutProps) {
                                 <span>{searchTitleLabel}</span>
                                 <span className="truncate text-[11px] font-normal text-muted-foreground">{searchScopeLabel}</span>
                             </span>
-                            <span className="rounded border border-border/70 bg-muted/35 px-1.5 py-0.5 text-[10px] text-muted-foreground">{searchShortcutHint}</span>
+                            <span className="rounded border border-border/70 bg-muted/35 px-1.5 py-0.5 text-[10px] text-muted-foreground max-md:hidden">{searchShortcutHint}</span>
                         </>
                     )}
                 </button>
 
                 <button
-                    onClick={triggerInboxCapture}
+                    onClick={() => { closeDrawer(); triggerInboxCapture(); }}
                     className={cn(
                         "w-full flex h-9 items-center gap-2.5 px-2.5 mb-6 rounded-md border border-primary/40 bg-primary/5 text-sm font-semibold text-primary transition-colors hover:bg-primary/10 hover:border-primary/60 focus-visible:ring-2 focus-visible:ring-primary/40",
                         isCollapsed && "h-10 justify-center px-2"
@@ -631,7 +712,7 @@ export function Layout({ children, currentView, onViewChange }: LayoutProps) {
                             {savedSearches.map((search) => (
                                 <button
                                     key={search.id}
-                                    onClick={() => onViewChange(`savedSearch:${search.id}`)}
+                                    onClick={() => navigateFromSidebar(`savedSearch:${search.id}`)}
                                     className={cn(
                                         "w-full flex h-8 items-center gap-2.5 rounded-md px-2.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-inset",
                                         currentView === `savedSearch:${search.id}`
@@ -696,7 +777,7 @@ export function Layout({ children, currentView, onViewChange }: LayoutProps) {
                                     return (
                                     <button
                                         key={item.id}
-                                        onClick={() => onViewChange(item.id)}
+                                        onClick={() => navigateFromSidebar(item.id)}
                                         onDragEnter={item.id === 'calendar' ? handleCalendarNavDragEnter : undefined}
                                         onDragOver={item.id === 'calendar' ? handleCalendarNavDragOver : undefined}
                                         onDragLeave={item.id === 'calendar' ? handleCalendarNavDragLeave : undefined}
@@ -707,7 +788,7 @@ export function Layout({ children, currentView, onViewChange }: LayoutProps) {
                                             "w-full flex items-center rounded-md text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-inset",
                                             itemWeightClass,
                                             isActiveItem ? "bg-primary/5 text-primary" : inactiveItemClass,
-                                            isCollapsed ? "h-10 justify-center px-2" : "h-9 justify-between px-2.5"
+                                            isCollapsed ? "h-10 justify-center px-2" : "h-9 justify-between px-2.5 max-md:h-11"
                                         )}
                                         aria-current={isActiveItem ? 'page' : undefined}
                                         title={itemLabel}
@@ -752,7 +833,7 @@ export function Layout({ children, currentView, onViewChange }: LayoutProps) {
                         <SafeReloadButton isCollapsed={isCollapsed} showToast={showToast} />
                         <div className={cn("flex gap-1.5", isCollapsed ? "flex-col items-center" : "items-stretch")}>
                             <button
-                                onClick={() => onViewChange('settings')}
+                                onClick={() => navigateFromSidebar('settings')}
                                 className={cn(
                                     "group relative w-full rounded-md text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-inset",
                                     isCollapsed ? "flex h-10 items-center justify-center px-0" : "min-w-0 flex-1 px-2 py-1.5",
@@ -838,7 +919,7 @@ export function Layout({ children, currentView, onViewChange }: LayoutProps) {
             {/* Main Content */}
             <main
                 id="main-content"
-                className="flex-1 overflow-auto flex flex-col"
+                className="flex-1 min-h-0 min-w-0 overflow-auto flex flex-col"
                 data-main-content
                 tabIndex={-1}
                 role="main"
@@ -846,7 +927,7 @@ export function Layout({ children, currentView, onViewChange }: LayoutProps) {
             >
                 <RecordingBanner onNavigatePlaybook={() => onViewChange('ai-playbook')} />
                 <div className={cn(
-                    "mx-auto p-8 h-full",
+                    "mx-auto p-4 md:p-8 h-full max-md:w-full",
                     isFocusMode
                         ? "max-w-[800px]"
                         : isFullWidthView

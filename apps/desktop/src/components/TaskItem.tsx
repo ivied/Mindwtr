@@ -22,6 +22,7 @@ import {
     useTaskStore,
 } from '@mindwtr/core';
 import { cn } from '../lib/utils';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { useObsidianStore } from '../store/obsidian-store';
 import { useLanguage } from '../contexts/language-context';
 import { TaskItemEditor } from './Task/TaskItemEditor';
@@ -287,6 +288,7 @@ export const TaskItem = memo(function TaskItem({
     const showFutureStarts = settings?.appearance?.showFutureStarts === true;
     const focusTaskLimit = normalizeFocusTaskLimit(settings?.gtd?.focusTaskLimit);
     const isCompact = settings?.appearance?.density === 'compact';
+    const isMobile = useIsMobile();
     const isHighlighted = highlightTaskId === task.id;
     const recurrenceRule = getRecurrenceRuleValue(task.recurrence);
     const recurrenceStrategy = getRecurrenceStrategyValue(task.recurrence);
@@ -1092,8 +1094,9 @@ export const TaskItem = memo(function TaskItem({
         task,
     ]);
     const taskEditorPresentationSetting = settings?.gtd?.taskEditor?.presentation;
+    // A phone has no room for the inline editor: the task always opens as a full-screen sheet.
     const resolvedEditorPresentation: TaskEditorPresentation = editorPresentation
-        ?? (taskEditorPresentationSetting === 'modal' ? 'modal' : 'inline');
+        ?? (isMobile || taskEditorPresentationSetting === 'modal' ? 'modal' : 'inline');
     const isModalEditor = resolvedEditorPresentation === 'modal';
     const getModalFocusableElements = useCallback((): HTMLElement[] => {
         const root = modalEditorRef.current;
@@ -1107,7 +1110,8 @@ export const TaskItem = memo(function TaskItem({
     useEffect(() => {
         if (!(isEditing && isModalEditor)) {
             if (lastFocusedBeforeModalRef.current) {
-                lastFocusedBeforeModalRef.current.focus();
+                // Phone: handing focus back to the tapped row leaves a focus ring stuck on it.
+                if (!isMobile) lastFocusedBeforeModalRef.current.focus();
                 lastFocusedBeforeModalRef.current = null;
             }
             return;
@@ -1119,7 +1123,8 @@ export const TaskItem = memo(function TaskItem({
             if (active && modalEditorRef.current?.contains(active)) {
                 return;
             }
-            const focusable = getModalFocusableElements();
+            // Phone: focusing a field would raise the keyboard over the sheet before anything is read.
+            const focusable = isMobile ? [] : getModalFocusableElements();
             if (focusable.length > 0) {
                 focusable[0].focus();
                 return;
@@ -1127,7 +1132,7 @@ export const TaskItem = memo(function TaskItem({
             modalEditorRef.current?.focus();
         }, 0);
         return () => clearTimeout(timer);
-    }, [getModalFocusableElements, isEditing, isModalEditor]);
+    }, [getModalFocusableElements, isEditing, isModalEditor, isMobile]);
     const handleEditorCancel = useCallback(() => {
         if (hasPendingEdits()) {
             setShowDiscardConfirm(true);
@@ -1232,7 +1237,7 @@ export const TaskItem = memo(function TaskItem({
             setEditContexts={setEditContexts}
             editTags={editTags}
             setEditTags={setEditTags}
-            autoFocusTitle={autoFocusTitle}
+            autoFocusTitle={autoFocusTitle && !isMobile}
             resetCopilotDraft={resetCopilotDraft}
             aiEnabled={aiEnabled}
             isAIWorking={isAIWorking}
@@ -1306,7 +1311,8 @@ export const TaskItem = memo(function TaskItem({
     const selectAriaLabel = tFallback(t, 'task.select', 'Select task');
     const displayActions = useMemo(() => ({
         onToggleSelect,
-        onToggleView: () => toggleTaskExpanded(task.id),
+        // Phone: one tap opens the task sheet; expanding in place stays for read-only tasks.
+        onToggleView: isMobile && !effectiveReadOnly ? startEditing : () => toggleTaskExpanded(task.id),
         onEdit: startEditing,
         onDelete: () => setShowDeleteConfirm(true),
         onDuplicate: handleDuplicateTask,
@@ -1331,6 +1337,8 @@ export const TaskItem = memo(function TaskItem({
         startEditing,
         task.id,
         toggleTaskExpanded,
+        effectiveReadOnly,
+        isMobile,
     ]);
     const handleCalendarDragStart = useCallback((event: DragEvent<HTMLDivElement>) => {
         if (!canCalendarDrag) {
@@ -1364,7 +1372,8 @@ export const TaskItem = memo(function TaskItem({
                     isCompact ? "p-2.5" : "px-3 py-3",
                     "focus-within:ring-2 focus-within:ring-inset focus-within:ring-primary/40 focus-within:bg-primary/5",
                     canCalendarDrag && "cursor-grab active:cursor-grabbing",
-                    isSelected && "ring-2 ring-inset ring-primary/40 bg-primary/5",
+                    // The keyboard-selection ring means nothing on a phone and reads as a stuck highlight.
+                    isSelected && !isMobile && "ring-2 ring-inset ring-primary/40 bg-primary/5",
                     isHighlighted && "ring-2 ring-inset ring-primary/70 bg-primary/5"
                 )}
             >
@@ -1447,6 +1456,7 @@ export const TaskItem = memo(function TaskItem({
                         setShowDeleteConfirm(true);
                     }}
                     onStatusChange={handleStatusChange}
+                    showStatusActions={isMobile}
                     onCreateArea={handleCreateArea}
                     onUpdateTask={(updates) => updateTask(task.id, updates)}
                 />
