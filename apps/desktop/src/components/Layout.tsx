@@ -45,6 +45,8 @@ import { useBackButtonClose } from '../hooks/useBackButtonClose';
 import { ToastHost } from './ToastHost';
 import { AREA_FILTER_ALL, resolveAreaFilter, taskMatchesAreaFilter } from '@mindwtr/core';
 import { SyncService } from '../lib/sync-service';
+import { useAgentRunsFeed } from '../lib/agent-runs-feed';
+import { needsYou } from './agent-runs/model';
 import { SidebarAreaFilter } from './ui/SidebarAreaFilter';
 import { hasCalendarTaskDragData } from '../lib/calendar-task-drag';
 
@@ -276,17 +278,9 @@ export function Layout({ children, currentView, onViewChange }: LayoutProps) {
         }
         return count;
     }, [tasks, resolvedAreaFilter, projectMap, areaById]);
-    const aiAgentCount = useMemo(() => {
-        let count = 0;
-        for (const task of tasks) {
-            if (task.deletedAt) continue;
-            if (task.assignedTo !== '@ai-agent') continue;
-            if (task.status === 'done' || task.status === 'archived') continue;
-            if (!taskMatchesAreaFilter(task, resolvedAreaFilter, projectMap, areaById)) continue;
-            count += 1;
-        }
-        return count;
-    }, [tasks, resolvedAreaFilter, projectMap, areaById]);
+    // Agents badge: runs that stopped and wait for the user's decision.
+    const agentRuns = useAgentRunsFeed().list;
+    const aiAgentCount = useMemo(() => needsYou(agentRuns?.items ?? []).length, [agentRuns]);
     const wideViews = new Set([
         'inbox',
         'next',
@@ -327,11 +321,9 @@ export function Layout({ children, currentView, onViewChange }: LayoutProps) {
                 // here and the user wanted one-click visibility instead of
                 // hunting through Lists.
                 { id: 'waiting', labelKey: 'nav.waiting', icon: PauseCircle, count: waitingCount },
-                // AI Agent lane: tasks the Enricher delegated to @ai-agent.
-                // Their `status` stays accurate per GTD (next/waiting); this
-                // view filters by `assignedTo` so delegated work doesn't
-                // pollute the real Next/Waiting lists.
-                { id: 'ai-agent', labelKey: 'nav.aiAgent', fallbackLabel: 'AI Agent', icon: Bot, count: aiAgentCount },
+                // Agents: the dispatcher for agent runs on any task. The
+                // count is how many of them wait for a decision.
+                { id: 'ai-agent', labelKey: 'nav.aiAgent', fallbackLabel: 'Агенты', icon: Bot, count: aiAgentCount },
             ],
         },
         {

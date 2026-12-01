@@ -113,6 +113,8 @@ const RUN_COLUMNS_ADDED: Array<[string, string]> = [
   ['parent_run_id', 'TEXT'],
   // The confirmation the user approved for the turn in flight (see approvedConfirm).
   ['approved', 'TEXT'],
+  // Where the task was when the run was queued (inbox, next, waiting…); null on older rows = inbox.
+  ['task_status', 'TEXT'],
 ]
 
 interface AccessRow {
@@ -137,6 +139,7 @@ interface RunRow {
   task_id: string
   task_title: string
   task_description: string
+  task_status?: string | null
   state: string
   session_id: string | null
   cwd: string | null
@@ -185,6 +188,7 @@ function toRecord(r: RunRow): AgentRunRecord {
     taskId: r.task_id,
     taskTitle: r.task_title,
     taskDescription: r.task_description,
+    taskStatus: r.task_status ?? null,
     state: r.state as AgentRunState,
     sessionId: r.session_id,
     cwd: r.cwd,
@@ -206,6 +210,7 @@ export interface EnqueueInput {
   taskId: string
   taskTitle: string
   taskDescription?: string
+  taskStatus?: string | null
   kind?: RunKind
   parentRunId?: string | null
 }
@@ -278,9 +283,9 @@ export class AgentRunStore {
     const id = randomUUID()
     const ts = this.iso()
     this.db.run(
-      `INSERT INTO agent_runs (id, kind, parent_run_id, task_id, task_title, task_description, state, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
-      [id, input.kind ?? 'task', input.parentRunId ?? null, input.taskId, input.taskTitle, input.taskDescription ?? '', ts, ts]
+      `INSERT INTO agent_runs (id, kind, parent_run_id, task_id, task_title, task_description, task_status, state, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+      [id, input.kind ?? 'task', input.parentRunId ?? null, input.taskId, input.taskTitle, input.taskDescription ?? '', input.taskStatus ?? null, ts, ts]
     )
     return { run: this.get(id)!, created: true }
   }
@@ -346,6 +351,32 @@ export class AgentRunStore {
       )
       .get(sinceIso)
     return r?.s ?? 0
+  }
+
+  /**
+   * Task runs closed since `sinceIso` that came back with a result, by what the
+   * result proposed for the task: `done` = the task was finished, `returned` =
+   * it went back to the user (next, waiting…). A run closed without applying
+   * its result is counted by its proposal all the same.
+   */
+  closedSince(sinceIso: string): { done: number; returned: number } {
+    const rows = this.db
+      .query<{ result: string | null }, [string]>(
+        "SELECT result FROM agent_runs WHERE kind = 'task' AND state = 'closed' AND result IS NOT NULL AND updated_at >= ?"
+      )
+      .all(sinceIso)
+    const out = { done: 0, returned: 0 }
+    for (const row of rows) {
+      let status: unknown
+      try {
+        status = (JSON.parse(row.result ?? 'null') as { changes?: { status?: unknown } } | null)?.changes?.status
+      } catch {
+        continue
+      }
+      if (status === 'done') out.done++
+      else out.returned++
+    }
+    return out
   }
 
   /** Keep a screenshot the user attached to a reply. */

@@ -115,6 +115,16 @@ describe('prompts', () => {
     expect(buildFirstPrompt({ taskId: 't', taskTitle: 'Отпуск', taskDescription: '' }, [access()])).toContain('remote')
     expect(buildProvisionPrompt({ taskTitle: 'Подключить доступ: Remote', taskDescription: 'Сервис: Remote' })).toContain('Remote')
   })
+
+  it('tells the agent whether the task is fresh from the inbox or was handed over from a list', () => {
+    const task = { taskId: 't', taskTitle: 'Отпуск', taskDescription: '' }
+    expect(buildFirstPrompt(task)).toContain('# Задача из Inbox')
+    expect(buildFirstPrompt({ ...task, taskStatus: 'inbox' })).toContain('Разбери эту задачу')
+    const handed = buildFirstPrompt({ ...task, taskStatus: 'next' })
+    expect(handed).toContain('«Следующие» — пользователь поручил её тебе')
+    expect(handed).toContain('Выполни эту задачу')
+    expect(buildFirstPrompt({ ...task, taskStatus: 'waiting' })).toContain('случилось ли это')
+  })
 })
 
 describe('turn outcome', () => {

@@ -235,6 +235,8 @@ export interface AgentRunRecord {
   taskId: string
   taskTitle: string
   taskDescription: string
+  /** The task's list when the run was queued (inbox, next, waiting…); null = inbox. */
+  taskStatus: string | null
   state: AgentRunState
   sessionId: string | null
   cwd: string | null

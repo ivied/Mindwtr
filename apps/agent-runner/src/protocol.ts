@@ -107,6 +107,8 @@ export interface RunRecord {
   taskId: string
   taskTitle: string
   taskDescription: string
+  /** The task's list when the run was queued (inbox, next, waiting…); absent or null = inbox. */
+  taskStatus?: string | null
   state: string
   sessionId: string | null
   cwd: string | null

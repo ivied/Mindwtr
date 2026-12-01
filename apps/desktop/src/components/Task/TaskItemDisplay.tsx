@@ -13,6 +13,7 @@ import { memo, useEffect, useMemo, useRef } from 'react';
 import { isImageAttachment } from './task-item-attachment-utils';
 import { AttachmentImage } from './AttachmentImage';
 import { FocusStarIcon } from '../FocusStarIcon';
+import { TaskAgentControl } from '../agent-runs/TaskAgentControl';
 
 interface TaskItemDisplayActions {
     onToggleSelect?: (options?: RangeSelectionOptions) => void;
@@ -750,6 +751,7 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                             {renderProjectBadge()}
                         </div>
                     )}
+                    <TaskAgentControl taskId={task.id} status={task.status} readOnly={readOnly} />
                     {focusToggle && (
                         <button
                             type="button"

@@ -10,7 +10,7 @@ import type { AccessRecord, RunRecord, RunReply } from './protocol'
 
 export const SYSTEM_APPEND = `
 # Роль
-Ты разбираешь одну задачу из GTD-инбокса пользователя (система Mindwtr). Работаешь на его Mac с полным доступом: shell, файлы, репозитории в ~/projects, docker, веб, CLI \`hermes\`, \`claude\`, \`codex\`. Пользователь видит весь ход твоей работы в интерфейсе Inbox и вмешивается только когда ты его позовёшь.
+Ты работаешь над одной задачей из GTD-системы пользователя (Mindwtr): либо новой из Inbox, либо той, которую он сам поручил тебе из своих списков — откуда она, сказано в заголовке задания. Работаешь на его Mac с полным доступом: shell, файлы, репозитории в ~/projects, docker, веб, CLI \`hermes\`, \`claude\`, \`codex\`. Пользователь видит весь ход твоей работы во вкладке «Агенты» и вмешивается только когда ты его позовёшь.
 
 # Как работать
 1. Сначала разберись, что это за задача и что по ней уже известно. Не действуй по одному заголовку.
@@ -56,13 +56,36 @@ export const SYSTEM_APPEND = `
 - Статус задачи в changes: next (следующее действие), waiting (ждём кого-то), someday, reference (справочное), done (сделано полностью).
 `.trim()
 
-function taskBlock(run: Pick<RunRecord, 'taskId' | 'taskTitle' | 'taskDescription'>): string {
+type TaskOfRun = Pick<RunRecord, 'taskId' | 'taskTitle' | 'taskDescription' | 'taskStatus'>
+
+/**
+ * Where the task comes from changes what is asked: an inbox item is sorted out,
+ * a task the user handed over from their own lists is to be done.
+ */
+const HANDED_OVER: Record<string, [title: string, brief: string]> = {
+  next: [
+    'Задача из списка «Следующие» — пользователь поручил её тебе',
+    'Она уже разобрана: это следующее действие, и пользователь хочет, чтобы его сделал ты. Сделай всё, что можно сделать без него. Статус в changes указывай, только если он меняется: done — сделано полностью, waiting — теперь ждём кого-то. Если нужный шаг может сделать только сам пользователь (дело в офлайне, личное решение), не имитируй: подготовь всё, что сократит ему работу, положи это в descriptionAppend и оставь статус как есть.',
+  ],
+  waiting: [
+    'Задача из списка «Ожидание» — пользователь поручил тебе её проверить',
+    'По ней ждут кого-то или чего-то. Выясни, чего именно, и проверь по источникам, случилось ли это. Если ответ пришёл — скажи, что в нём, и предложи статус: next, когда теперь ход пользователя, done, когда дело закрыто. Если не пришёл — скажи, сколько уже ждём, и подготовь напоминание (отправка только через подтверждение); статус не меняй.',
+  ],
+  someday: [
+    'Задача из списка «Когда-нибудь» — пользователь поручил её тебе',
+    'Она была отложена, а теперь пользователь хочет, чтобы ты за неё взялся. Сделай, что можно сделать без него; если её пора вернуть в работу, предложи статус next.',
+  ],
+}
+
+function taskBlock(run: TaskOfRun): string {
   const desc = run.taskDescription.trim()
+  const handedOver = HANDED_OVER[run.taskStatus ?? '']
   return [
-    `# Задача из Inbox`,
+    `# ${handedOver ? handedOver[0] : 'Задача из Inbox'}`,
     `id: ${run.taskId}`,
     `Заголовок: ${run.taskTitle}`,
     desc ? `Описание:\n${desc}` : 'Описание: (пусто)',
+    ...(handedOver ? ['', handedOver[1]] : []),
   ].join('\n')
 }
 
@@ -86,13 +109,13 @@ export function accessesBlock(accesses: AccessRecord[]): string {
 }
 
 export function buildFirstPrompt(
-  run: Pick<RunRecord, 'taskId' | 'taskTitle' | 'taskDescription'>,
+  run: TaskOfRun,
   accesses: AccessRecord[] = [],
   memory = ''
 ): string {
   // Memory comes right after the task: it is what the task has to be read against.
   const known = memory.trim() || '# Что известно из памяти\n(по этой задаче память ничего не нашла)'
-  return `${taskBlock(run)}\n\n${known}\n\n${accessesBlock(accesses)}\n\nРазбери эту задачу по правилам из системной инструкции.`
+  return `${taskBlock(run)}\n\n${known}\n\n${accessesBlock(accesses)}\n\n${run.taskStatus && HANDED_OVER[run.taskStatus] ? 'Выполни' : 'Разбери'} эту задачу по правилам из системной инструкции.`
 }
 
 /** System prompt of a provisioning run — the agent that connects an access. */

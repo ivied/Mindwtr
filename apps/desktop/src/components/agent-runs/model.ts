@@ -45,6 +45,32 @@ export function laneOfRun(run: AgentRun): Lane | null {
     return waitsOnProvision(run) ? 'queued' : laneOf(run.state);
 }
 
+/** What a task card shows about the agent that has the task. */
+export interface TaskRunMark {
+    runId: string;
+    state: AgentRunState;
+    lane: Lane;
+}
+
+/**
+ * The open run of every task, by task id. Marks that did not change keep their
+ * identity from `prev`, so a card re-renders only when its own run moves.
+ */
+export function taskRunMarks(runs: AgentRun[], prev: ReadonlyMap<string, TaskRunMark> = new Map()): Map<string, TaskRunMark> {
+    const next = new Map<string, TaskRunMark>();
+    for (const run of runs) {
+        if (run.kind === 'provision') continue;
+        const lane = laneOfRun(run);
+        if (!lane) continue;
+        const was = prev.get(run.taskId);
+        next.set(
+            run.taskId,
+            was && was.runId === run.id && was.state === run.state && was.lane === lane ? was : { runId: run.id, state: run.state, lane },
+        );
+    }
+    return next;
+}
+
 export function needsYou(runs: AgentRun[]): AgentRun[] {
     return runs
         .filter((r) => laneOfRun(r) === 'you')
@@ -52,6 +78,21 @@ export function needsYou(runs: AgentRun[]): AgentRun[] {
             (a, b) =>
                 (YOU_ORDER[a.state] ?? 9) - (YOU_ORDER[b.state] ?? 9) || a.updatedAt.localeCompare(b.updatedAt),
         );
+}
+
+/**
+ * Identifies one stop of a run. "Later" on a decision is remembered by this
+ * key, so the same run asking again after an answer comes back to the front.
+ */
+export function stopKey(run: AgentRun): string {
+    return `${run.id}:${run.updatedAt}`;
+}
+
+/** The decision queue with the ones put off for later moved to the end, in the order they were put off. */
+export function decisionQueue(runs: AgentRun[], later: readonly string[]): AgentRun[] {
+    const waiting = needsYou(runs);
+    const rank = (r: AgentRun) => later.indexOf(stopKey(r));
+    return [...waiting.filter((r) => rank(r) < 0), ...waiting.filter((r) => rank(r) >= 0).sort((a, b) => rank(a) - rank(b))];
 }
 
 /** Active time of a run; a turn in flight keeps counting against the server clock. */
@@ -228,7 +269,10 @@ export function changeRows(run: AgentRun): Array<[string, string]> {
     if (!c) return [];
     const rows: Array<[string, string]> = [];
     if (c.title) rows.push(['Заголовок', c.title]);
-    if (c.status) rows.push(['Статус', `Inbox → ${STATUS_LABEL[c.status] ?? c.status}`]);
+    const from = run.taskStatus ?? 'inbox';
+    if (c.status && c.status !== from) {
+        rows.push(['Статус', `${STATUS_LABEL[from] ?? from} → ${STATUS_LABEL[c.status] ?? c.status}`]);
+    }
     if (c.project) rows.push(['Проект', c.project]);
     if (c.contexts?.length) rows.push(['Контексты', c.contexts.join(', ')]);
     if (c.addTags?.length) rows.push(['Теги', c.addTags.join(', ')]);

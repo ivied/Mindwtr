@@ -3,6 +3,7 @@ import type { AgentRun, AgentRunEvent } from '../../lib/agent-runs-client';
 import {
     buildSteps,
     changeRows,
+    decisionQueue,
     elapsedMs,
     formatElapsed,
     laneOf,
@@ -13,6 +14,8 @@ import {
     queuedLine,
     resumeCommand,
     runnerOnline,
+    stopKey,
+    taskRunMarks,
     usageLine,
     waitsOnProvision,
 } from './model';
@@ -66,6 +69,39 @@ describe('lanes and decision order', () => {
             run({ id: 'q-old', state: 'question', updatedAt: '2026-11-09T11:00:00.000Z' }),
         ]).map((r) => r.id);
         expect(order).toEqual(['q-old', 'q-new', 'confirm', 'done']);
+    });
+
+    it('moves decisions put off for later to the end, until the run stops again', () => {
+        const a = run({ id: 'a', state: 'question', updatedAt: '2026-11-09T11:00:00.000Z' });
+        const b = run({ id: 'b', state: 'question', updatedAt: '2026-11-09T12:00:00.000Z' });
+        const c = run({ id: 'c', state: 'confirm' });
+        const ids = (later: string[], runs = [a, b, c]) => decisionQueue(runs, later).map((r) => r.id);
+
+        expect(ids([])).toEqual(['a', 'b', 'c']);
+        expect(ids([stopKey(a)])).toEqual(['b', 'c', 'a']);
+        // Put off in the order b, a: they come back in that order.
+        expect(ids([stopKey(b), stopKey(a)])).toEqual(['c', 'b', 'a']);
+        // The run was answered and asked again: it is a new stop, back at the front.
+        const again = { ...a, updatedAt: '2026-11-09T15:00:00.000Z' };
+        expect(ids([stopKey(a)], [again, b, c])).toEqual(['b', 'a', 'c']);
+    });
+});
+
+describe('task cards', () => {
+    it('marks each task with its open run and keeps unchanged marks as they were', () => {
+        const runs = [
+            run({ id: 'a', taskId: 't1', state: 'running' }),
+            run({ id: 'b', taskId: 't2', state: 'question' }),
+            run({ id: 'c', taskId: 't3', state: 'closed' }),
+            run({ id: 'p', taskId: 'access:remote', kind: 'provision', state: 'running' }),
+        ];
+        const first = taskRunMarks(runs);
+        expect([...first.keys()]).toEqual(['t1', 't2']);
+        expect(first.get('t2')).toEqual({ runId: 'b', state: 'question', lane: 'you' });
+
+        const second = taskRunMarks([{ ...runs[0]!, stepCount: 5 }, { ...runs[1]!, state: 'running' }], first);
+        expect(second.get('t1')).toBe(first.get('t1'));
+        expect(second.get('t2')).toEqual({ runId: 'b', state: 'running', lane: 'running' });
     });
 });
 
@@ -199,6 +235,10 @@ describe('collapsed line and result rows', () => {
             ['Контексты', '@покупки'],
         ]);
         expect(changeRows(run())).toEqual([]);
+        // A task handed over from a list: the row names that list, and no row when the status stays.
+        const handed = { ...r, taskStatus: 'next' };
+        expect(changeRows(handed)[0]).toEqual(['Статус', 'Следующие → Ожидание']);
+        expect(changeRows({ ...handed, taskStatus: 'waiting' })).toEqual([['Контексты', '@покупки']]);
     });
 
     it('builds the terminal command from the session and its directory', () => {

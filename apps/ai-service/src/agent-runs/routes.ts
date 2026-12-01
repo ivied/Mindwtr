@@ -475,6 +475,7 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
       quotaTodayPct: quotaToday(),
       dailyQuotaPct,
       hold: holdReason(),
+      today: store.closedSince(startOfLocalDay(now())),
       runnerSeenAt: store.lastRunnerSeenAt(),
       accesses: store.listAccesses(),
       now: now().toISOString(),
@@ -518,6 +519,7 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
           taskId: task.id,
           taskTitle: task.title,
           taskDescription: task.description ?? '',
+          taskStatus: task.status ?? null,
         })
         return c.json({ enqueued: created ? 1 : 0, items: [view(run)] })
       }
@@ -530,6 +532,7 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
             taskId: t.id,
             taskTitle: t.title,
             taskDescription: t.description ?? '',
+            taskStatus: 'inbox',
           })
           if (created) enqueued += 1
           items.push(view(run))

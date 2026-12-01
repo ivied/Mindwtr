@@ -217,13 +217,13 @@ The bot that claims delegated `@ai-agent` tasks from the Mindwtr queue is **Herm
 
 ## 10. Inbox agent runs (2026-11-09)
 
-A full agent per inbox item, with its work visible in the Inbox view. Separate from the `@ai-agent` tag queue of §9.
+A full agent per task — every inbox item, or any task the user hands over from a list with the agent button on its card — with its work visible in the Agents view (the `ai-agent` nav item). Separate from the `@ai-agent` tag queue of §9.
 
 | Part | Where |
 |---|---|
 | State + event log, API `/v1/agent-runs/*` | `ai-service` (`src/agent-runs/`, tables `agent_runs*` in `context.db`) |
 | Executor | `apps/agent-runner` — **native on makurdi**, launchd `uk.kurdy.gtd-agent-runner`, Claude Agent SDK |
-| UI | `apps/desktop/src/components/agent-runs/` — zone at the top of Inbox |
+| UI | `apps/desktop/src/components/agent-runs/` — the Agents view (`views/AgentsView.tsx`: one decision at a time), a strip at the top of Inbox, the agent button and state chip on task cards |
 
 - Install / reinstall the runner: `bash apps/agent-runner/install-launchd.sh` (reads `docker/.env`). Logs: `~/Library/Logs/gtd-agent-runner/runner.log`.
 - `INBOX_AGENT_AUTORUN=true` in `docker/.env` → every new inbox task gets an agent run **instead of** the Enricher suggestion. Default `false`: runs start from the UI button.

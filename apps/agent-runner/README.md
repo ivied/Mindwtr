@@ -1,7 +1,10 @@
 # agent-runner
 
-Runs a full agent for inbox items and reports its work to ai-service, which the
-Inbox view shows live.
+Runs a full agent for a task — an inbox item, or a task the user handed over
+from one of their lists — and reports its work to ai-service, which the Agents
+view shows live. The run remembers which list the task came from (`taskStatus`),
+and the first prompt says so: an inbox item is sorted out, a handed-over task is
+to be done.
 
 ```
 Inbox UI ──▶ ai-service (/v1/agent-runs, state + event log in context.db)
@@ -228,7 +231,7 @@ Logs: `~/Library/Logs/gtd-agent-runner/runner.log`.
 
 ## Screenshots in replies
 
-The reply field in the Inbox zone takes images: paste from the clipboard, drop
+The reply field in the Agents view takes images: paste from the clipboard, drop
 a file, or use the image button (up to 6 per message, 8 MB each; large ones are
 downscaled in the browser). ai-service keeps them in `agent_run_attachments`;
 the runner downloads each one to `~/.cache/gtd-agents/attachments/<run>/`

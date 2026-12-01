@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { BookOpen, Calendar, CalendarClock, Check, ChevronRight, Copy, FolderPlus, MapPin, Tag, Trash2 } from 'lucide-react';
+import { BookOpen, Bot, Calendar, CalendarClock, Check, ChevronRight, Copy, FolderPlus, MapPin, Tag, Trash2 } from 'lucide-react';
 import {
     getAdvancedReviewDate,
     hasTimeComponent,
@@ -17,6 +17,7 @@ import {
 import { reportError } from '../../lib/report-error';
 import { cn } from '../../lib/utils';
 import { FocusStarIcon } from '../FocusStarIcon';
+import { MARK_LABEL, canHandOver, openAgentRun, useTaskAgent } from '../agent-runs/task-agent';
 import { Button } from '../ui/Button';
 import { AreaSelector } from '../ui/AreaSelector';
 import { normalizeDateInputValue } from './task-item-helpers';
@@ -103,6 +104,9 @@ export function TaskQuickActionMenu({
     onCreateArea,
     onUpdateTask,
 }: TaskQuickActionMenuProps) {
+    const agent = useTaskAgent(task.id);
+    const agentMark = agent.mark;
+    const offersAgent = agent.available && (agentMark !== null || (!readOnly && canHandOver(task.status)));
     const menuRef = useRef<HTMLDivElement | null>(null);
     const panelRef = useRef<HTMLDivElement | null>(null);
     const initialLayoutScrollSettledRef = useRef(false);
@@ -545,7 +549,16 @@ export function TaskQuickActionMenu({
                         onClose();
                     },
                 })}
-                {!readOnly && focusAction ? <div className="my-1 h-px bg-border/70" role="separator" /> : null}
+                {offersAgent && renderMenuAction({
+                    icon: <Bot className="h-4 w-4" />,
+                    label: agentMark ? `Агент: ${MARK_LABEL[agentMark.lane]} — открыть` : 'Поручить агенту',
+                    onClick: () => {
+                        if (agentMark) openAgentRun(agentMark.runId);
+                        else void agent.handOver();
+                        onClose();
+                    },
+                })}
+                {(!readOnly && focusAction) || offersAgent ? <div className="my-1 h-px bg-border/70" role="separator" /> : null}
                 {!readOnly && renderMenuAction({
                     ref: startButtonRef,
                     icon: <Calendar className="h-4 w-4" />,

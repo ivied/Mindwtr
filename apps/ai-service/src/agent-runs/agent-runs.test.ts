@@ -164,6 +164,27 @@ describe('AgentRunStore', () => {
     expect(store.heartbeat(c.id).stop).toBe(true)
     expect(store.get(c.id)!.state).toBe('queued')
   })
+
+  it('counts runs closed today by what their result proposed', () => {
+    const since = clock.toISOString()
+    const finishWith = (taskId: string, status?: string) => {
+      const run = store.enqueue({ taskId, taskTitle: taskId }).run
+      store.claim('mac', 1)
+      store.finish(run.id, { state: 'done', result: { summary: 'ok', evidence: [], changes: status ? { status } : {} } })
+      return run.id
+    }
+    tick(1000)
+    store.close(finishWith('t1', 'done'))
+    store.close(finishWith('t2', 'next'))
+    store.close(finishWith('t3', 'waiting'))
+    finishWith('t4', 'done') // parked with a result, not closed yet
+    const noResult = store.enqueue({ taskId: 't5', taskTitle: 't5' }).run
+    store.close(noResult.id) // dismissed before it produced anything
+
+    expect(store.closedSince(since)).toEqual({ done: 1, returned: 2 })
+    tick(1000)
+    expect(store.closedSince(clock.toISOString())).toEqual({ done: 0, returned: 0 })
+  })
 })
 
 describe('result → task patch', () => {
@@ -217,6 +238,14 @@ describe('routes', () => {
     const list = (await (await app.request('/v1/agent-runs')).json()) as { items: unknown[]; dailyBudgetUsd: number }
     expect(list.items).toHaveLength(2)
     expect(list.dailyBudgetUsd).toBe(1)
+  })
+
+  it('remembers which list a task was handed over from', async () => {
+    mindwtr.getTask = mock(async (id: string) => taskOf({ id, status: 'next' }))
+    const one = (await (await post('/v1/agent-runs', { taskId: 't9' })).json()) as { items: Array<{ taskStatus: string | null }> }
+    expect(one.items[0]!.taskStatus).toBe('next')
+    const inbox = (await (await post('/v1/agent-runs', { inbox: true })).json()) as { items: Array<{ taskStatus: string | null }> }
+    expect(inbox.items.map((r) => r.taskStatus)).toEqual(['inbox', 'inbox'])
   })
 
   it('runs the full loop: claim → events → confirm → approve → done → accept', async () => {

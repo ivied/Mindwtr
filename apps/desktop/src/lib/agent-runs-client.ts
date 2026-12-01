@@ -120,6 +120,8 @@ export interface AgentRun {
     taskId: string;
     taskTitle: string;
     taskDescription: string;
+    /** The task's list when the run was queued (inbox, next, waiting…); absent or null = inbox. */
+    taskStatus?: string | null;
     state: AgentRunState;
     sessionId: string | null;
     cwd: string | null;
@@ -157,6 +159,8 @@ export interface AgentRunList {
     dailyQuotaPct?: number;
     /** Why runs that have not started yet are being held back, if they are. */
     hold?: HoldReason | null;
+    /** Task runs closed today, by what their result proposed: the task finished, or went back to the user. */
+    today?: { done: number; returned: number };
     runnerSeenAt: string | null;
     accesses: AgentAccess[];
     /** Server clock — elapsed timers are computed against it, not the local clock. */
