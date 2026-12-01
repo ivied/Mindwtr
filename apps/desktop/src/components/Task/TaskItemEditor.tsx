@@ -81,6 +81,8 @@ interface TaskItemEditorProps {
     onMarkDone?: () => void;
     onDuplicateTask: () => void;
     onDeleteTask?: () => void;
+    /** Extra actions of the footer, shown before "duplicate". */
+    footerActions?: ReactNode;
     onCancel: () => void;
     onSubmit: (e: FormEvent) => void;
 }
@@ -162,6 +164,7 @@ export function TaskItemEditor({
     onMarkDone,
     onDuplicateTask,
     onDeleteTask,
+    footerActions,
     onCancel,
     onSubmit,
 }: TaskItemEditorProps) {
@@ -614,6 +617,7 @@ export function TaskItemEditor({
                     </button>
                 )}
                 <div className="flex flex-wrap gap-2 ml-auto">
+                    {footerActions}
                     <button
                         type="button"
                         onClick={onDuplicateTask}

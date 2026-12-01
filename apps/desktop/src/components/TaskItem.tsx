@@ -27,6 +27,7 @@ import { useObsidianStore } from '../store/obsidian-store';
 import { useLanguage } from '../contexts/language-context';
 import { TaskItemEditor } from './Task/TaskItemEditor';
 import { TaskItemDisplay } from './Task/TaskItemDisplay';
+import { TaskAgentControl } from './agent-runs/TaskAgentControl';
 import { TaskItemEditorSurface } from './Task/TaskItemEditorSurface';
 import { TaskItemFieldRenderer } from './Task/TaskItemFieldRenderer';
 import { TaskItemOverlays } from './Task/TaskItemOverlays';
@@ -1303,6 +1304,7 @@ export const TaskItem = memo(function TaskItem({
             onMarkDone={task.status !== 'done' && task.status !== 'archived' && task.status !== 'reference' ? handleEditorMarkDone : undefined}
             onDuplicateTask={handleDuplicateTask}
             onDeleteTask={task.status === 'inbox' ? () => setShowDeleteConfirm(true) : undefined}
+            footerActions={<TaskAgentControl taskId={task.id} status={task.status} readOnly={effectiveReadOnly} labeled />}
             onCancel={handleEditorCancel}
             onSubmit={handleSubmit}
         />
