@@ -95,6 +95,7 @@ export function AgentsView() {
                 focusId={focus?.id ?? null}
                 serverNow={serverNow}
                 hold={list?.hold ?? null}
+                usualMs={list?.usualRunMs ?? null}
                 onPick={board.pick}
             />
 

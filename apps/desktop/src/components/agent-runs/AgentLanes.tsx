@@ -3,13 +3,28 @@
  * Inbox strip — queued, working, waiting for the user — with a row per run
  * instead of a dot. A row puts its run on the decision card; the arrow keys
  * walk the rows.
+ *
+ * A working row shows what the agent is doing now and a ring that fills up to
+ * the usual working time; a run that changes lane travels there.
  */
 
-import { useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { AgentRun, HoldReason } from '../../lib/agent-runs-client';
 import { cn } from '../../lib/utils';
 import { TONE } from './AgentRunParts';
-import { elapsedMs, formatElapsed, laneOfRun, needLabel, nowLine, waitedLabel } from './model';
+import { StepLine, TimeRing, useRowMoves } from './lane-motion';
+import {
+    USUAL_RUN_FALLBACK_MS,
+    elapsedMs,
+    formatElapsed,
+    laneOfRun,
+    needLabel,
+    nowLine,
+    timeRing,
+    usualLabel,
+    waitedLabel,
+    type Lane as LaneName,
+} from './model';
 
 /** Rows of the "waiting for you" lane before the rest folds into "N more". */
 const WAITING_SHOWN = 6;
@@ -23,18 +38,25 @@ interface AgentLanesProps {
     focusId: string | null;
     serverNow: number;
     hold: HoldReason | null;
+    /** How long an agent usually works on a task; null until it can be measured. */
+    usualMs: number | null;
     onPick: (runId: string) => void;
 }
 
-export function AgentLanes({ runs, waiting, focusId, serverNow, hold, onPick }: AgentLanesProps) {
+export function AgentLanes({ runs, waiting, focusId, serverNow, hold, usualMs, onPick }: AgentLanesProps) {
     const [unfolded, setUnfolded] = useState(false);
+    const root = useRef<HTMLElement>(null);
     const queued = runs.filter((r) => laneOfRun(r) === 'queued');
     const working = runs.filter((r) => laneOfRun(r) === 'running');
-    if (queued.length + working.length + waiting.length === 0) return null;
-
     // The run on the card is never hidden behind "N more".
     const folded = !unfolded && waiting.length > WAITING_SHOWN && waiting.findIndex((r) => r.id === focusId) < WAITING_SHOWN;
     const shown = folded ? waiting.slice(0, WAITING_SHOWN) : waiting;
+    const usual = usualMs ?? USUAL_RUN_FALLBACK_MS;
+
+    const inLane = (lane: LaneName, rows: AgentRun[]) => rows.map((r) => `${r.id}:${lane}`).join(' ');
+    useRowMoves(root, [inLane('queued', queued), inLane('running', working), inLane('you', shown)].join(' | '), 'you');
+
+    if (queued.length + working.length + waiting.length === 0) return null;
 
     const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
         const step = STEP[event.key];
@@ -47,16 +69,17 @@ export function AgentLanes({ runs, waiting, focusId, serverNow, hold, onPick }: 
         onPick(next.dataset.runId!);
     };
 
-    const row = (r: AgentRun, className: string, body: ReactNode) => (
+    const row = (r: AgentRun, lane: LaneName, className: string, body: ReactNode) => (
         <button
             key={r.id}
             type="button"
             data-run-id={r.id}
+            data-lane={lane}
             aria-current={r.id === focusId ? 'true' : undefined}
             onClick={() => onPick(r.id)}
             title={r.taskTitle}
             className={cn(
-                'grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-2 gap-y-0.5 rounded-lg border text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
+                'relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-2 gap-y-0.5 rounded-lg border text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
                 className,
                 r.id === focusId ? cn('bg-card ring-1', TONE[r.state].ring) : 'hover:bg-muted',
             )}
@@ -70,12 +93,13 @@ export function AgentLanes({ runs, waiting, focusId, serverNow, hold, onPick }: 
             {r.state === 'running' ? (
                 <span className={cn('absolute inset-0 animate-ping rounded-full opacity-60 motion-reduce:hidden', TONE[r.state].dot)} />
             ) : null}
-            <span className={cn('relative h-2 w-2 rounded-full', TONE[r.state].dot)} />
+            <span data-dot className={cn('relative h-2 w-2 rounded-full', TONE[r.state].dot)} />
         </span>
     );
 
     return (
         <section
+            ref={root}
             aria-label="Все агенты"
             onKeyDown={onKeyDown}
             className="grid grid-cols-2 overflow-hidden rounded-xl border border-border bg-card md:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)_minmax(0,2.7fr)]"
@@ -84,6 +108,7 @@ export function AgentLanes({ runs, waiting, focusId, serverNow, hold, onPick }: 
                 {queued.map((r) =>
                     row(
                         r,
+                        'queued',
                         'border-transparent px-2 py-1.5',
                         <>
                             {dot(r)}
@@ -96,19 +121,26 @@ export function AgentLanes({ runs, waiting, focusId, serverNow, hold, onPick }: 
                 )}
             </Lane>
             <Lane title="Работают" count={working.length} className="border-l border-border max-md:order-3">
-                {working.map((r) =>
-                    row(
+                {working.map((r) => {
+                    const elapsed = elapsedMs(r, serverNow);
+                    const ring = timeRing(elapsed, usual);
+                    return row(
                         r,
+                        'running',
                         'border-transparent px-2 py-1.5',
                         <>
-                            {dot(r)}
+                            <TimeRing {...ring} hint={`${formatElapsed(elapsed)} работы, ${usualLabel(usual)}`} />
                             <span className="line-clamp-2 break-words text-[13px] font-medium">{r.taskTitle}</span>
-                            <span className="col-start-2 text-[11px] tabular-nums text-muted-foreground">
-                                {formatElapsed(elapsedMs(r, serverNow))} · шагов: {r.stepCount}
+                            <StepLine step={r.nowStep} className="col-start-2 text-xs text-primary" />
+                            <span className="col-start-2 flex flex-wrap gap-x-2 text-[11px] tabular-nums text-muted-foreground">
+                                <span>
+                                    {formatElapsed(elapsed)} · шагов: {r.stepCount}
+                                </span>
+                                {ring.over ? <span className="font-semibold text-amber-700 dark:text-amber-300">дольше обычного</span> : null}
                             </span>
                         </>,
-                    ),
-                )}
+                    );
+                })}
             </Lane>
             <Lane
                 title="Ждут вас"
@@ -122,6 +154,7 @@ export function AgentLanes({ runs, waiting, focusId, serverNow, hold, onPick }: 
                 {shown.map((r) =>
                     row(
                         r,
+                        'you',
                         cn('bg-card px-2.5 py-2', r.id === focusId ? '' : 'border-border'),
                         <>
                             {dot(r)}

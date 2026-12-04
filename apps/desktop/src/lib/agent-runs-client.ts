@@ -131,6 +131,8 @@ export interface AgentRun {
     durationMs: number;
     turnStartedAt: string | null;
     stepCount: number;
+    /** A working run in the list: the latest thing it did, `seq` telling one step from the next. */
+    nowStep?: { seq: number; text: string } | null;
     claimedBy: string | null;
     heartbeatAt: string | null;
     error: string | null;
@@ -161,6 +163,8 @@ export interface AgentRunList {
     hold?: HoldReason | null;
     /** Task runs closed today, by what their result proposed: the task finished, or went back to the user. */
     today?: { done: number; returned: number };
+    /** How long an agent usually works on a task, from the latest finished runs; null when there are too few. */
+    usualRunMs?: number | null;
     runnerSeenAt: string | null;
     accesses: AgentAccess[];
     /** Server clock — elapsed timers are computed against it, not the local clock. */

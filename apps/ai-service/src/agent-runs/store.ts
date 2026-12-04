@@ -171,6 +171,34 @@ interface EventRow {
 /** Event kinds that count as a visible step in the UI. */
 const STEP_KINDS = new Set(['say', 'tool', 'user', 'done', 'error'])
 
+/** Longest "what it is doing now" line sent with the list. */
+const NOW_STEP_MAX = 160
+/** Finished runs the usual working time is taken from, and the fewest that make it meaningful. */
+const USUAL_RUN_SAMPLE = 30
+const USUAL_RUN_MIN_SAMPLE = 5
+
+const flat = (text: string): string => {
+  const line = text.replace(/\s+/g, ' ').trim()
+  return line.length > NOW_STEP_MAX ? line.slice(0, NOW_STEP_MAX - 1) + '…' : line
+}
+
+/**
+ * One line for a step of a working agent, in the words closest to the user's:
+ * what the agent said, or what the call is for. A shell command is shown by
+ * the purpose the agent gave it, when it gave one.
+ */
+export function stepLine(kind: string, payload: Record<string, unknown>): string {
+  const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+  if (kind !== 'tool') return flat(str(payload.text))
+  if (str(payload.name) === 'Bash') {
+    const purpose = parseJson<{ description?: unknown }>(str(payload.input), {}).description
+    if (typeof purpose === 'string' && purpose.trim()) return flat(purpose)
+  }
+  const tool = str(payload.tool) || str(payload.name)
+  const call = str(payload.call)
+  return flat(tool && call ? `${tool}: ${call}` : tool || call)
+}
+
 function parseJson<T>(raw: string | null, fallback: T): T {
   if (!raw) return fallback
   try {
@@ -312,6 +340,47 @@ export class AgentRunStore {
         kind: e.kind as AgentRunEvent['kind'],
         payload: parseJson<Record<string, unknown>>(e.payload, {}),
       }))
+  }
+
+  /**
+   * What each of these runs did last: its newest own step (not a subagent's),
+   * by run id. Runs with nothing to show are left out.
+   */
+  nowSteps(runIds: string[]): Map<string, { seq: number; text: string }> {
+    const out = new Map<string, { seq: number; text: string }>()
+    const recent = this.db.query<EventRow, [string]>(
+      "SELECT * FROM agent_run_events WHERE run_id = ? AND kind IN ('say', 'tool') ORDER BY seq DESC LIMIT 8"
+    )
+    for (const id of runIds) {
+      for (const e of recent.all(id)) {
+        const payload = parseJson<Record<string, unknown>>(e.payload, {})
+        if (typeof payload.parent === 'string' && payload.parent) continue
+        const text = stepLine(e.kind, payload)
+        if (!text) continue
+        out.set(id, { seq: e.seq, text })
+        break
+      }
+    }
+    return out
+  }
+
+  /**
+   * How long an agent usually works on a task: the median working time of the
+   * latest finished task runs. Null until there are enough of them to say.
+   */
+  usualRunMs(): number | null {
+    const times = this.db
+      .query<{ duration_ms: number }, [number]>(
+        `SELECT duration_ms FROM agent_runs
+         WHERE kind = 'task' AND state IN ('done', 'closed') AND result IS NOT NULL AND duration_ms > 0
+         ORDER BY updated_at DESC LIMIT ?`
+      )
+      .all(USUAL_RUN_SAMPLE)
+      .map((r) => r.duration_ms)
+      .sort((a, b) => a - b)
+    if (times.length < USUAL_RUN_MIN_SAMPLE) return null
+    const mid = Math.floor(times.length / 2)
+    return times.length % 2 ? times[mid]! : Math.round((times[mid - 1]! + times[mid]!) / 2)
   }
 
   appendEvents(runId: string, events: RunEventInput[]): number {

@@ -129,6 +129,25 @@ export function waitedLabel(run: AgentRun, serverNowMs: number): string {
     return `ждёт ${Math.floor(h / 24)} дн`;
 }
 
+/** Working time taken for usual until enough runs have finished to measure it. */
+export const USUAL_RUN_FALLBACK_MS = 6 * 60_000;
+
+/**
+ * The time ring of a working run: the share of the usual working time that has
+ * passed. Past the usual time the ring starts a second lap in the "over" colour.
+ */
+export function timeRing(elapsed: number, usual: number): { part: number; over: boolean } {
+    if (usual <= 0) return { part: 0, over: false };
+    const laps = Math.max(0, elapsed) / usual;
+    return laps <= 1 ? { part: laps, over: false } : { part: Math.min(1, laps - 1), over: true };
+}
+
+/** "обычно около 6 мин" — the usual working time in words. */
+export function usualLabel(usual: number): string {
+    const min = Math.max(1, Math.round(usual / 60_000));
+    return `обычно около ${min} мин`;
+}
+
 export function formatUsd(n: number): string {
     return `$${n.toFixed(2)}`;
 }

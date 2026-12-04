@@ -17,7 +17,9 @@ import {
     runnerOnline,
     stopKey,
     taskRunMarks,
+    timeRing,
     usageLine,
+    usualLabel,
     waitedLabel,
     waitsOnProvision,
 } from './model';
@@ -172,6 +174,16 @@ describe('timers', () => {
         expect(elapsedMs({ ...r, state: 'done' }, now)).toBe(30_000);
         expect(formatElapsed(35_000)).toBe('0:35');
         expect(formatElapsed(3_725_000)).toBe('1:02:05');
+    });
+
+    it('fills the time ring up to the usual working time and starts a second lap past it', () => {
+        expect(timeRing(90_000, 360_000)).toEqual({ part: 0.25, over: false });
+        expect(timeRing(360_000, 360_000)).toEqual({ part: 1, over: false });
+        expect(timeRing(540_000, 360_000)).toEqual({ part: 0.5, over: true });
+        expect(timeRing(3_600_000, 360_000)).toEqual({ part: 1, over: true });
+        expect(timeRing(90_000, 0)).toEqual({ part: 0, over: false });
+        expect(usualLabel(372_000)).toBe('обычно около 6 мин');
+        expect(usualLabel(20_000)).toBe('обычно около 1 мин');
     });
 
     it('treats a runner that stopped polling as offline', () => {

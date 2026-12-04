@@ -468,8 +468,12 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
   app.get('/v1/agent-runs', (c) => {
     store.reapStale(staleAfterMs)
     const includeClosed = c.req.query('all') === '1'
+    const items = store.list({ includeClosed }).map(view)
+    // A working run carries its latest step, so the overview can say what it is doing.
+    const nowSteps = store.nowSteps(items.filter((r) => r.state === 'running').map((r) => r.id))
     return c.json({
-      items: store.list({ includeClosed }).map(view),
+      items: items.map((r) => (nowSteps.has(r.id) ? { ...r, nowStep: nowSteps.get(r.id) } : r)),
+      usualRunMs: store.usualRunMs(),
       spentTodayUsd: spentToday(),
       dailyBudgetUsd: deps.dailyBudgetUsd,
       quotaTodayPct: quotaToday(),
