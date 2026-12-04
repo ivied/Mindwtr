@@ -110,6 +110,25 @@ export function formatElapsed(ms: number): string {
     return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
 }
 
+/** What a parked run needs from the user, in a word or two. */
+export function needLabel(run: AgentRun): string {
+    if (run.pending?.kind === 'secret') return 'нужен ключ';
+    if (run.pending?.kind === 'oauth') return 'нужен вход';
+    if (run.pending?.kind === 'access') return 'нужен доступ';
+    if (run.state === 'question') return 'вопрос';
+    return STATE_LABEL[run.state];
+}
+
+/** How long a parked run has been waiting for the user. */
+export function waitedLabel(run: AgentRun, serverNowMs: number): string {
+    const min = Math.floor(Math.max(0, serverNowMs - Date.parse(run.updatedAt)) / 60_000);
+    if (min < 1) return 'только что';
+    if (min < 60) return `ждёт ${min} мин`;
+    const h = Math.floor(min / 60);
+    if (h < 24) return min % 60 ? `ждёт ${h} ч ${min % 60} мин` : `ждёт ${h} ч`;
+    return `ждёт ${Math.floor(h / 24)} дн`;
+}
+
 export function formatUsd(n: number): string {
     return `$${n.toFixed(2)}`;
 }

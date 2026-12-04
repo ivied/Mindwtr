@@ -10,30 +10,63 @@ import { STATE_LABEL, accessKindLabel, changeRows, queuedLine, scopeLabel, type 
 import { cn } from '../../lib/utils';
 import { MAX_REPLY_IMAGES, imageFiles, prepareImage, type PickedImage } from './images';
 
-export const TONE: Record<AgentRunState, { text: string; bg: string; dot: string; border: string }> = {
-    queued: { text: 'text-muted-foreground', bg: 'bg-muted', dot: 'bg-muted-foreground', border: 'border-border' },
-    running: { text: 'text-primary', bg: 'bg-primary/10', dot: 'bg-primary', border: 'border-primary/40' },
+export const TONE: Record<AgentRunState, { text: string; bg: string; dot: string; border: string; ring: string }> = {
+    queued: {
+        text: 'text-muted-foreground',
+        bg: 'bg-muted',
+        dot: 'bg-muted-foreground',
+        border: 'border-border',
+        ring: 'border-muted-foreground ring-muted-foreground',
+    },
+    running: {
+        text: 'text-primary',
+        bg: 'bg-primary/10',
+        dot: 'bg-primary',
+        border: 'border-primary/40',
+        ring: 'border-primary ring-primary',
+    },
     question: {
         text: 'text-amber-700 dark:text-amber-300',
         bg: 'bg-amber-500/10',
         dot: 'bg-amber-500',
         border: 'border-amber-500/50',
+        ring: 'border-amber-500 ring-amber-500',
     },
     confirm: {
         text: 'text-violet-700 dark:text-violet-300',
         bg: 'bg-violet-500/10',
         dot: 'bg-violet-500',
         border: 'border-violet-500/50',
+        ring: 'border-violet-500 ring-violet-500',
     },
     done: {
         text: 'text-emerald-700 dark:text-emerald-300',
         bg: 'bg-emerald-500/10',
         dot: 'bg-emerald-500',
         border: 'border-emerald-500/40',
+        ring: 'border-emerald-500 ring-emerald-500',
     },
-    stopped: { text: 'text-red-700 dark:text-red-300', bg: 'bg-red-500/10', dot: 'bg-red-500', border: 'border-red-500/40' },
-    error: { text: 'text-red-700 dark:text-red-300', bg: 'bg-red-500/10', dot: 'bg-red-500', border: 'border-red-500/40' },
-    closed: { text: 'text-muted-foreground', bg: 'bg-muted', dot: 'bg-muted-foreground', border: 'border-border' },
+    stopped: {
+        text: 'text-red-700 dark:text-red-300',
+        bg: 'bg-red-500/10',
+        dot: 'bg-red-500',
+        border: 'border-red-500/40',
+        ring: 'border-red-500 ring-red-500',
+    },
+    error: {
+        text: 'text-red-700 dark:text-red-300',
+        bg: 'bg-red-500/10',
+        dot: 'bg-red-500',
+        border: 'border-red-500/40',
+        ring: 'border-red-500 ring-red-500',
+    },
+    closed: {
+        text: 'text-muted-foreground',
+        bg: 'bg-muted',
+        dot: 'bg-muted-foreground',
+        border: 'border-border',
+        ring: 'border-muted-foreground ring-muted-foreground',
+    },
 };
 
 export function StateChip({ state }: { state: AgentRunState }) {

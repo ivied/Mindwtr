@@ -9,6 +9,7 @@ import {
     laneOf,
     laneOfRun,
     lastSaid,
+    needLabel,
     needsYou,
     nowLine,
     queuedLine,
@@ -17,6 +18,7 @@ import {
     stopKey,
     taskRunMarks,
     usageLine,
+    waitedLabel,
     waitsOnProvision,
 } from './model';
 
@@ -244,5 +246,29 @@ describe('collapsed line and result rows', () => {
     it('builds the terminal command from the session and its directory', () => {
         expect(resumeCommand(run())).toBeNull();
         expect(resumeCommand(run({ sessionId: 'abc', cwd: '/Users/me' }))).toBe('cd /Users/me && claude --resume abc');
+    });
+});
+
+describe('overview row of a parked run', () => {
+    it('names what the run needs in a word or two', () => {
+        expect(needLabel(run({ state: 'question', pending: { kind: 'question', question: 'Какой?', options: [] } }))).toBe('вопрос');
+        expect(needLabel(run({ state: 'question', pending: { kind: 'secret', name: 'crm', label: 'Ключ CRM', hint: '', url: '' } }))).toBe('нужен ключ');
+        expect(
+            needLabel(run({ state: 'confirm', pending: { kind: 'access', service: 'crm', purpose: '', scope: 'read', provisionRunId: null } })),
+        ).toBe('нужен доступ');
+        expect(needLabel(run({ state: 'confirm' }))).toBe('просит подтвердить');
+        expect(needLabel(run({ state: 'done' }))).toBe('готово');
+    });
+
+    it('says how long the run has been waiting', () => {
+        const at = (min: number) => Date.parse('2026-11-09T12:00:00.000Z') + min * 60_000;
+        const parked = run({ state: 'question' });
+        expect(waitedLabel(parked, at(0.5))).toBe('только что');
+        expect(waitedLabel(parked, at(12))).toBe('ждёт 12 мин');
+        expect(waitedLabel(parked, at(120))).toBe('ждёт 2 ч');
+        expect(waitedLabel(parked, at(190))).toBe('ждёт 3 ч 10 мин');
+        expect(waitedLabel(parked, at(60 * 50))).toBe('ждёт 2 дн');
+        // A client clock behind the server never shows a negative wait.
+        expect(waitedLabel(parked, at(-3))).toBe('только что');
     });
 });
