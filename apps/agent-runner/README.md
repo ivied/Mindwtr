@@ -321,7 +321,7 @@ guard as one the user started. Every `STEWARD_EVERY_MIN` minutes it:
 
 1. reads the system over ai-service — `/health`, `/v1/agent-runs`,
    `/v1/slack/workspaces`, the detector queue (`/v1/backfill/proposals`),
-   source arrivals (`/v1/status/dashboard`), the open `next` and `inbox` tasks
+   the open `next` and `inbox` tasks
    (`GET /v1/steward/tasks`, which also says whether a task ever had a run) and
    the weekly quota (`src/quota.ts`); no model;
 2. resumes a run in `error` or `stopped` whose error is the per-turn budget, the
@@ -356,7 +356,7 @@ bun run src/steward.ts --dry    # one pass: what it would do, nothing changed
 | `STEWARD_MAX_RUNS_PER_DAY` | `5` | runs it may start a day (resumes not counted) |
 | `STEWARD_MODEL` | `AGENT_RUNNER_MODEL`, else Claude Code's default | model that picks tasks |
 | `STEWARD_MODEL_FALLBACK` | `opus` | used when that model's weekly window is at 95 % |
-| `STEWARD_SILENCE_HOURS` | `screen=18,chat=48,telegram=48` | how long a source may stay silent |
+| `STEWARD_SILENCE_HOURS` | `screen=18,chat=48,telegram=48` | how long a source may stay silent — **not in effect**: the pass does not ask `/v1/status/dashboard` any more (it froze `ai-worker` for minutes), so there are no arrival times to compare with |
 | `STEWARD_STATE_FILE` | `~/.local/share/gtd-agents/steward/state.json` | counters, skips, first-seen times |
 | `STEWARD_JOURNAL` | `~/.local/share/gtd-agents/steward/journal.md` | one line per action |
 
