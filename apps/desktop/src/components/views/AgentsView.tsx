@@ -14,6 +14,7 @@ import { AgentAccesses } from '../agent-runs/AgentAccesses';
 import { AgentKnowledge } from '../agent-runs/AgentKnowledge';
 import { AgentLanes } from '../agent-runs/AgentLanes';
 import { AgentRunActions, AgentRunLog, StateChip } from '../agent-runs/AgentRunParts';
+import { RunProvenance } from '../agent-runs/RunProvenance';
 import { SessionTails } from '../agent-runs/SessionTails';
 import { StewardBlock } from '../agent-runs/StewardBlock';
 import {
@@ -122,7 +123,7 @@ export function AgentsView() {
                                 {formatElapsed(elapsedMs(focus, serverNow))} работы · шагов: {focus.stepCount}
                             {position >= 0 ? ` · ${waitedLabel(focus, serverNow)}` : ''}
                             </span>
-                            <h3 className="break-words text-base font-semibold text-muted-foreground">{focus.taskTitle}</h3>
+                            <RunProvenance run={focus} />
                         </div>
 
                         {said ? (

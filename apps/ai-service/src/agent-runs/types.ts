@@ -227,6 +227,13 @@ export interface AgentRunEvent extends RunEventInput {
   ts: string
 }
 
+/**
+ * Who started a run: the user handed one task over (`user`), asked for the
+ * whole inbox (`inbox`), a new inbox task started one by itself (`autorun`),
+ * or the steward picked the task (`steward`).
+ */
+export type RunOrigin = 'user' | 'inbox' | 'autorun' | 'steward'
+
 export interface AgentRunRecord {
   id: string
   kind: RunKind
@@ -237,6 +244,10 @@ export interface AgentRunRecord {
   taskDescription: string
   /** The task's list when the run was queued (inbox, next, waiting…); null = inbox. */
   taskStatus: string | null
+  /** Who started the run; null on rows from before this was recorded. */
+  origin: RunOrigin | null
+  /** Why, in the starter's words — the steward's reason for picking the task. */
+  originNote: string | null
   state: AgentRunState
   sessionId: string | null
   cwd: string | null

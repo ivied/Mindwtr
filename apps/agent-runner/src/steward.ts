@@ -139,7 +139,7 @@ export interface StewardApi {
   tasks(): Promise<StewardTask[]>
   resume(runId: string): Promise<void>
   /** Hand one task to an agent, as the UI does. `created` is false when the task already had a run. */
-  start(taskId: string): Promise<{ created: boolean; runId: string | null }>
+  start(taskId: string, why: string): Promise<{ created: boolean; runId: string | null }>
   report(report: StewardReport): Promise<void>
 }
 
@@ -739,7 +739,7 @@ export async function stewardPass(deps: PassDeps): Promise<StewardReport> {
     for (const s of choice?.start ?? []) {
       const task = byId.get(s.taskId)!
       try {
-        const started = deps.dry ? { created: true, runId: null } : await api.start(task.id)
+        const started = deps.dry ? { created: true, runId: null } : await api.start(task.id, s.why)
         left.delete(task.id)
         if (started.created) journal.push(recordStart(state, task, s.why, started.runId, now))
       } catch (err) {
@@ -826,8 +826,9 @@ export function stewardApi(baseUrl: string, token: string, runnerToken: string, 
     dashboard: () => json('/v1/status/dashboard'),
     tasks: async () => ((await json('/v1/steward/tasks')) as { tasks: StewardTask[] }).tasks,
     resume: async (runId) => void (await post(`/v1/agent-runs/${encodeURIComponent(runId)}/reply`, { kind: 'resume', text: '' })),
-    start: async (taskId) => {
-      const r = (await post('/v1/agent-runs', { taskId })) as { enqueued?: number; items?: Array<{ id?: string }> }
+    // The run remembers that the steward started it and why (shown on its card).
+    start: async (taskId, why) => {
+      const r = (await post('/v1/agent-runs', { taskId, origin: 'steward', why })) as { enqueued?: number; items?: Array<{ id?: string }> }
       return { created: (r.enqueued ?? 0) > 0, runId: r.items?.[0]?.id ?? null }
     },
     report: async (report) => void (await post('/v1/steward/report', { report })),

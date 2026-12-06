@@ -23,6 +23,7 @@ import {
   type RunImageRef,
   type RunReply,
   type RunKind,
+  type RunOrigin,
   type RunResult,
 } from './types'
 
@@ -115,6 +116,9 @@ const RUN_COLUMNS_ADDED: Array<[string, string]> = [
   ['approved', 'TEXT'],
   // Where the task was when the run was queued (inbox, next, waiting…); null on older rows = inbox.
   ['task_status', 'TEXT'],
+  // Who started the run (user / inbox / autorun / steward) and, for the steward, why.
+  ['origin', 'TEXT'],
+  ['origin_note', 'TEXT'],
 ]
 
 interface AccessRow {
@@ -140,6 +144,8 @@ interface RunRow {
   task_title: string
   task_description: string
   task_status?: string | null
+  origin?: string | null
+  origin_note?: string | null
   state: string
   session_id: string | null
   cwd: string | null
@@ -208,6 +214,8 @@ function parseJson<T>(raw: string | null, fallback: T): T {
   }
 }
 
+const ORIGINS: ReadonlySet<string> = new Set(['user', 'inbox', 'autorun', 'steward'])
+
 function toRecord(r: RunRow): AgentRunRecord {
   return {
     id: r.id,
@@ -217,6 +225,8 @@ function toRecord(r: RunRow): AgentRunRecord {
     taskTitle: r.task_title,
     taskDescription: r.task_description,
     taskStatus: r.task_status ?? null,
+    origin: ORIGINS.has(r.origin ?? '') ? (r.origin as RunOrigin) : null,
+    originNote: r.origin_note ?? null,
     state: r.state as AgentRunState,
     sessionId: r.session_id,
     cwd: r.cwd,
@@ -241,6 +251,8 @@ export interface EnqueueInput {
   taskStatus?: string | null
   kind?: RunKind
   parentRunId?: string | null
+  origin?: RunOrigin | null
+  originNote?: string | null
 }
 
 function toAccess(r: AccessRow): AccessRecord {
@@ -316,9 +328,21 @@ export class AgentRunStore {
     const id = randomUUID()
     const ts = this.iso()
     this.db.run(
-      `INSERT INTO agent_runs (id, kind, parent_run_id, task_id, task_title, task_description, task_status, state, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
-      [id, input.kind ?? 'task', input.parentRunId ?? null, input.taskId, input.taskTitle, input.taskDescription ?? '', input.taskStatus ?? null, ts, ts]
+      `INSERT INTO agent_runs (id, kind, parent_run_id, task_id, task_title, task_description, task_status, origin, origin_note, state, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+      [
+        id,
+        input.kind ?? 'task',
+        input.parentRunId ?? null,
+        input.taskId,
+        input.taskTitle,
+        input.taskDescription ?? '',
+        input.taskStatus ?? null,
+        input.origin ?? null,
+        input.originNote?.trim() || null,
+        ts,
+        ts,
+      ]
     )
     return { run: this.get(id)!, created: true }
   }

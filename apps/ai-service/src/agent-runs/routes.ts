@@ -519,8 +519,9 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
   })
 
   // Enqueue one task ({ taskId }) or every inbox task without an active run ({ inbox: true }).
+  // The steward adds { origin: 'steward', why } with the runner token; the run remembers who started it.
   app.post('/v1/agent-runs', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { taskId?: unknown; inbox?: unknown; provision?: unknown }
+    const body = (await c.req.json().catch(() => ({}))) as { taskId?: unknown; inbox?: unknown; provision?: unknown; origin?: unknown; why?: unknown }
     if (body.provision && typeof body.provision === 'object') {
       const p = body.provision as { service?: unknown; scope?: unknown; note?: unknown }
       const service = str(p.service, 120).trim()
@@ -543,11 +544,15 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
     try {
       if (typeof body.taskId === 'string' && body.taskId) {
         const task = await mindwtr.getTask(body.taskId)
+        // Only the runner may say the steward chose the task; anyone else handing one over is the user.
+        const bySteward = body.origin === 'steward' && !!deps.runnerToken && c.req.header('x-runner-token') === deps.runnerToken
         const { run, created } = store.enqueue({
           taskId: task.id,
           taskTitle: task.title,
           taskDescription: task.description ?? '',
           taskStatus: task.status ?? null,
+          origin: bySteward ? 'steward' : 'user',
+          originNote: bySteward ? str(body.why, 400) : null,
         })
         return c.json({ enqueued: created ? 1 : 0, items: [view(run)] })
       }
@@ -561,6 +566,7 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
             taskTitle: t.title,
             taskDescription: t.description ?? '',
             taskStatus: 'inbox',
+            origin: 'inbox',
           })
           if (created) enqueued += 1
           items.push(view(run))

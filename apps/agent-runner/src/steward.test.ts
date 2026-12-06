@@ -336,7 +336,7 @@ describe('a whole pass', () => {
   })
 
   function fakeApi(runs: StewardRun[], tasks: StewardTask[]) {
-    const calls = { resumed: [] as string[], started: [] as string[], reports: [] as StewardReport[] }
+    const calls = { resumed: [] as string[], started: [] as string[], reasons: [] as string[], reports: [] as StewardReport[] }
     const api: StewardApi = {
       health: async () => ({ ok: true, components: {} }),
       runs: async () => ({ items: runs, quotaTodayPct: 1, dailyQuotaPct: 10, hold: null, accesses: [{ name: 'gmail', scope: 'write', status: 'active' }] }),
@@ -345,8 +345,9 @@ describe('a whole pass', () => {
       dashboard: async () => null,
       tasks: async () => tasks,
       resume: async (id) => void calls.resumed.push(id),
-      start: async (id) => {
+      start: async (id, why) => {
         calls.started.push(id)
+        calls.reasons.push(why)
         return { created: true, runId: `run-${id}` }
       },
       report: async (r) => void calls.reports.push(r),
@@ -370,6 +371,8 @@ describe('a whole pass', () => {
     expect(asked[0]!.model).toBe('opus')
     expect(asked[0]!.prompt).toContain('свободных мест: 1')
     expect(calls.started).toEqual(['a'])
+    // The run is told why the steward picked it.
+    expect(calls.reasons).toEqual(['ответить Анне в почте'])
     expect(report.model).toEqual({ name: 'opus', fallback: true, called: true })
     expect(report.note).toContain('тихо')
     expect(report.note).toContain('opus')
@@ -429,7 +432,7 @@ describe('a whole pass', () => {
       now: () => NOW,
       dry: true,
     })
-    expect(calls).toEqual({ resumed: [], started: [], reports: [] })
+    expect(calls).toEqual({ resumed: [], started: [], reasons: [], reports: [] })
     expect(loadState(settings().statePath)).toEqual(emptyState())
   })
 })

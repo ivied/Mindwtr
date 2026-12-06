@@ -265,7 +265,7 @@ const autorunAgent = (taskId: string, title: string, description: string, status
   if (!INBOX_AGENT_AUTORUN) return false
   if (status && status !== 'inbox') return false
   if (!title.trim()) return false
-  agentRunStore.enqueue({ taskId, taskTitle: title, taskDescription: description })
+  agentRunStore.enqueue({ taskId, taskTitle: title, taskDescription: description, origin: 'autorun' })
   return true
 }
 const proposalApplier = new ProposalApplier(proposalStore, mindwtr)

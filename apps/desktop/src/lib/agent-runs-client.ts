@@ -122,6 +122,10 @@ export interface AgentRun {
     taskDescription: string;
     /** The task's list when the run was queued (inbox, next, waiting…); absent or null = inbox. */
     taskStatus?: string | null;
+    /** Who started the run; absent on runs from before this was recorded. */
+    origin?: 'user' | 'inbox' | 'autorun' | 'steward' | null;
+    /** The steward's reason for picking the task. */
+    originNote?: string | null;
     state: AgentRunState;
     sessionId: string | null;
     cwd: string | null;
