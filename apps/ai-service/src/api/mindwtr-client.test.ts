@@ -118,4 +118,29 @@ describe('MindwtrClient', () => {
       )
     })
   })
+
+  describe('listProjects', () => {
+    it('reads every page, not only the first', async () => {
+      const page = (from: number, count: number, total: number) => ({
+        ok: true,
+        json: () => Promise.resolve({ projects: Array.from({ length: count }, (_, i) => ({ id: `p${from + i}`, title: `P${from + i}` })), total }),
+      })
+      mockFetch.mockResolvedValueOnce(page(0, 500, 635)).mockResolvedValueOnce(page(500, 135, 635))
+
+      const projects = await client.listProjects()
+
+      expect(projects).toHaveLength(635)
+      expect(projects.at(-1)!.id).toBe('p634')
+      expect(mockFetch.mock.calls.map((c) => c[0])).toEqual([
+        'http://localhost:8787/v1/projects?limit=500&offset=0',
+        'http://localhost:8787/v1/projects?limit=500&offset=500',
+      ])
+    })
+
+    it('still takes a plain array from an older cloud', async () => {
+      mockFetch.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve([{ id: 'p1', title: 'Acme Dev' }]) })
+      expect(await client.listProjects()).toMatchObject([{ id: 'p1', title: 'Acme Dev' }])
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+    })
+  })
 })

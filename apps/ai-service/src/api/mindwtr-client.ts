@@ -189,11 +189,24 @@ export class MindwtrClient {
     return 'project' in data ? data.project : data
   }
 
+  /**
+   * Every project, archived ones included. The cloud answers in pages (200 by
+   * default, newest archive first), so one request returned a fraction and most
+   * open tasks looked project-less to whoever joined them by id.
+   */
   async listProjects(): Promise<MindwtrProject[]> {
-    const res = await fetch(`${this.baseUrl}/v1/projects`, { headers: this.headers })
-    if (!res.ok) throw new Error(`listProjects failed: ${res.status} ${await res.text()}`)
-    const data = (await res.json()) as MindwtrProject[] | { projects?: MindwtrProject[] }
-    return Array.isArray(data) ? data : (data.projects ?? [])
+    const page = 500
+    const all: MindwtrProject[] = []
+    for (let offset = 0; offset < 20_000; offset += page) {
+      const res = await fetch(`${this.baseUrl}/v1/projects?limit=${page}&offset=${offset}`, { headers: this.headers })
+      if (!res.ok) throw new Error(`listProjects failed: ${res.status} ${await res.text()}`)
+      const data = (await res.json()) as MindwtrProject[] | { projects?: MindwtrProject[]; total?: number }
+      const items = Array.isArray(data) ? data : (data.projects ?? [])
+      all.push(...items)
+      const total = Array.isArray(data) ? undefined : data.total
+      if (items.length < page || (typeof total === 'number' && all.length >= total)) break
+    }
+    return all
   }
 
   async healthCheck(): Promise<boolean> {
