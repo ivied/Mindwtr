@@ -40,6 +40,7 @@ import { denyConfigFromEnv } from './commitment/source-deny'
 import { MindwtrInboxTitles } from './commitment/inbox-titles'
 import { AgentRunStore } from './agent-runs/store'
 import { TELEGRAM_ACCESS } from './agent-runs/telegram-routes'
+import { SLACK_ACCESS } from './agent-runs/slack-routes'
 import { assistantAccess, assistantChat } from './agent-runs/assistant-routes'
 import { SessionStore } from './agent-runs/session-routes'
 import { SessionReviewStore } from './agent-runs/session-review-routes'
@@ -122,6 +123,15 @@ const SLACK_POLL_INTERVAL_MS = Number(process.env.SLACK_POLL_INTERVAL_MS ?? 5 * 
 // workspace; this keeps only the ones that matter. Empty = poll all.
 const SLACK_TEAM_ALLOWLIST = new Set(
   (process.env.SLACK_TEAM_ALLOWLIST ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+)
+// Team IDs where the inbox agents may post as the user, each message behind
+// their approval (agent-runs/slack-routes.ts). Empty = the agents get no Slack
+// routes at all. A team listed here has to be polled too.
+const SLACK_SEND_TEAMS = new Set(
+  (process.env.SLACK_SEND_TEAMS ?? '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean)
@@ -865,6 +875,7 @@ function buildChannels(): { channels: Channel[]; slack: SlackChannel | null; tel
         pollIntervalMs: SLACK_POLL_INTERVAL_MS,
         teamAllowlist: SLACK_TEAM_ALLOWLIST,
         captureOutgoing,
+        sendTeams: SLACK_SEND_TEAMS,
       },
       (item) => capture(item),
       state
@@ -1092,6 +1103,19 @@ async function main() {
     }
   }
 
+  // Slack for the inbox agents, once the saved sessions are back: reading in
+  // every polled workspace, posting where SLACK_SEND_TEAMS allows it and only
+  // behind a confirmation. A revoked row stays revoked.
+  const slackForAgents = slackChannel && SLACK_SEND_TEAMS.size > 0 ? slackChannel : null
+  if (slackForAgents) {
+    const access = agentRunStore.seedAccess(SLACK_ACCESS)
+    const live = slackForAgents.agentWorkspaces()
+    const posting = live.filter((w) => w.send).map((w) => w.teamName)
+    console.log(
+      `🤖 agents: Slack access is ${access.status} (${access.scope}); ${live.length} workspace(s) readable, posting in ${posting.length > 0 ? posting.join(', ') : 'none — no listed team has a working session'}`
+    )
+  }
+
   // bot is constructed at module load above; nothing to do here.
 
   const healthMonitor = new HealthMonitor({
@@ -1233,7 +1257,7 @@ async function main() {
           }
         : null,
       agentConfig,
-      agentRuns: { store: agentRunStore, sessions: agentSessionStore, sessionReviews: new SessionReviewStore(contextStore.rawDb), mindwtr, dailyBudgetUsd: AGENT_RUNS_DAILY_BUDGET_USD, dailyQuotaPct: AGENT_RUNS_DAILY_QUOTA_PCT, publicUrl: process.env.AI_SERVICE_PUBLIC_URL?.trim() || undefined, memory: agentRunsMemory, runnerToken: process.env.AGENT_RUNNER_TOKEN?.trim() || undefined, telegram: telegramUser ?? undefined,
+      agentRuns: { store: agentRunStore, sessions: agentSessionStore, sessionReviews: new SessionReviewStore(contextStore.rawDb), mindwtr, dailyBudgetUsd: AGENT_RUNS_DAILY_BUDGET_USD, dailyQuotaPct: AGENT_RUNS_DAILY_QUOTA_PCT, publicUrl: process.env.AI_SERVICE_PUBLIC_URL?.trim() || undefined, memory: agentRunsMemory, runnerToken: process.env.AGENT_RUNNER_TOKEN?.trim() || undefined, telegram: telegramUser ?? undefined, slack: slackForAgents ?? undefined,
         assistant: telegramUser
           ? {
               account: telegramUser,

@@ -10,6 +10,7 @@ import type { Hono } from 'hono'
 import type { CreateTaskParams, Task } from '../api/mindwtr-client'
 import type { AgentRunStore } from './store'
 import { TELEGRAM_ACCESS, mountTelegramRoutes, type TelegramAgentApi } from './telegram-routes'
+import { SLACK_ACCESS, SLACK_ACCESS_PATTERN, mountSlackRoutes, type SlackAgentApi } from './slack-routes'
 import { circleLine } from '../memory/circle'
 import { mountAssistantRoutes, type AssistantRoutesDeps } from './assistant-routes'
 import { mountSessionReviewRoutes, type SessionReviewMindwtr, type SessionReviewStore } from './session-review-routes'
@@ -73,6 +74,14 @@ export interface AgentRunsHttpDeps {
    * process that serves /v1/telegram/* itself (see gateway.ts).
    */
   telegramElsewhere?: boolean
+  /**
+   * The user's Slack workspaces, when posting is switched on in at least one
+   * (SLACK_SEND_TEAMS). Mounts /v1/slack/* and makes `slack` an access that
+   * needs no provisioning run, like `telegram`.
+   */
+  slack?: SlackAgentApi
+  /** Same, but the Slack sessions live in another process (see gateway.ts). */
+  slackElsewhere?: boolean
   /** The group where agents ask the user's human assistant. Mounts /v1/assistant/*. */
   assistant?: Pick<AssistantRoutesDeps, 'bot' | 'account'>
   /** Claude Code sessions on the user's other computers. Mounts /v1/sessions/*. */
@@ -307,12 +316,17 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
    * Accesses this server provides itself. Asking for one switches its registry
    * row on at once instead of starting a provisioning run.
    */
-  const builtinAccess = (service: string): AccessSpec | null =>
-    (deps.telegram || deps.telegramElsewhere) && /^(личный\s+)?(telegram|телеграмм?|tg)$/i.test(service.replace(/\(.*\)/, '').trim()) ? TELEGRAM_ACCESS : null
+  const builtinAccess = (service: string): AccessSpec | null => {
+    const name = service.replace(/\(.*\)/, '').trim()
+    if ((deps.telegram || deps.telegramElsewhere) && /^(личный\s+)?(telegram|телеграмм?|tg)$/i.test(name)) return TELEGRAM_ACCESS
+    if ((deps.slack || deps.slackElsewhere) && SLACK_ACCESS_PATTERN.test(name)) return SLACK_ACCESS
+    return null
+  }
   const connectedText = (access: AccessSpec): string =>
     `Доступ «${access.name}» подключён (${access.scope === 'write' ? 'чтение и запись' : 'только чтение'}). ${access.notes}`.trim()
 
   if (deps.telegram) mountTelegramRoutes(app, { store, telegram: deps.telegram, log: deps.log })
+  if (deps.slack) mountSlackRoutes(app, { store, slack: deps.slack, log: deps.log })
   if (deps.assistant) mountAssistantRoutes(app, { store, ...deps.assistant, runnerToken: deps.runnerToken, log: deps.log })
   if (deps.sessions) mountSessionRoutes(app, { store, sessions: deps.sessions, runnerToken: deps.runnerToken, now: deps.now, log: deps.log })
   const createTask = mindwtr.createTask?.bind(mindwtr)

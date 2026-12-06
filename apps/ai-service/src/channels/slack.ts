@@ -78,7 +78,75 @@ export interface SlackConfig {
    * first-person commitments. Default true.
    */
   captureOutgoing?: boolean
+  /**
+   * Team IDs where agents may post as the user (the agent routes check the
+   * user's approval before calling send). Empty = nowhere. Reading for agents
+   * works in every polled workspace.
+   */
+  sendTeams?: Set<string>
 }
+
+/** A workspace as the agent routes see it. */
+export interface SlackWorkspaceInfo {
+  teamId: string
+  teamName: string
+  /** Whether a message can be posted here: the workspace is listed for it and the token is allowed to. */
+  send: boolean
+  /** Why not, when the workspace is listed but the token cannot post. */
+  sendBlocked?: string
+}
+
+/** A conversation resolved against Slack: what it really is, not what the caller called it. */
+export interface SlackConversationInfo {
+  teamId: string
+  teamName: string
+  id: string
+  kind: 'channel' | 'private' | 'dm' | 'group_dm'
+  /** Channel name without `#`, the other person's name for a DM, Slack's own name for a group DM. */
+  name: string
+  /** The other person's user id, for a DM. */
+  peerId: string | null
+}
+
+export interface SlackMessageInfo {
+  ts: string
+  date: string
+  from: string
+  fromId: string | null
+  /** True when the user wrote it. */
+  outgoing: boolean
+  text: string
+  /** The thread this message belongs to, when it is in one. */
+  threadTs: string | null
+  permalink?: string | null
+}
+
+/** No such workspace, conversation or person. */
+export class SlackTargetNotFoundError extends Error {}
+/** The browser session the workspace was read through no longer works. */
+export class SlackSessionError extends Error {}
+/** Posting is not switched on for the workspace. */
+export class SlackSendDisabledError extends Error {}
+
+const CONVERSATION_ID = /^[CDG][A-Z0-9]{6,}$/
+const USER_ID = /^[UW][A-Z0-9]{6,}$/
+const DEAD_SESSION = new Set(['invalid_auth', 'not_authed', 'token_revoked', 'token_expired', 'account_inactive'])
+const NO_TARGET = new Set(['channel_not_found', 'user_not_found', 'users_not_found', 'thread_not_found', 'not_in_channel', 'is_archived'])
+
+/** A conversation id (C…/G…/D…) or a user id (U…/W…, meaning the DM with them); null for anything else. */
+export function parseSlackRef(raw: string): string | null {
+  const ref = raw.trim().replace(/^#/, '')
+  return CONVERSATION_ID.test(ref) || USER_ID.test(ref) ? ref : null
+}
+
+/** A Slack message ts ("1781131391.484159"). */
+export const isSlackTs = (raw: unknown): raw is string => typeof raw === 'string' && /^\d{9,11}\.\d{6}$/.test(raw)
+
+const slackErrorCode = (err: unknown): string => (err as { data?: { error?: string } })?.data?.error ?? ''
+
+const NO_POST_SCOPE =
+  'у приложения Slack в этой организации нет права chat:write, а живой браузерной сессии сейчас нет — ' +
+  'нужна свежая сессия от расширения Slack Token Bridge или право chat:write у приложения'
 
 interface ConversationCursorStore {
   /** Returns the last-seen Slack ts for a conversation, or null if unseen. */
@@ -187,6 +255,13 @@ export class SlackChannel implements Channel {
   private readonly pacingMs: number
   private readonly teamAllowlist: Set<string>
   private readonly captureOutgoing: boolean
+  private readonly sendTeams: Set<string>
+  /**
+   * The OAuth-token workspace a browser session took the place of, by team.
+   * A session can die at any moment (sign-out, rotation with the browser
+   * closed); the OAuth token does not, so reading goes back to it.
+   */
+  private readonly oauthFallback = new Map<string, SlackWorkspace>()
 
   constructor(
     config: SlackConfig,
@@ -198,6 +273,7 @@ export class SlackChannel implements Channel {
     this.pacingMs = config.pacingMs ?? DEFAULT_PACING_MS
     this.teamAllowlist = config.teamAllowlist ?? new Set()
     this.captureOutgoing = config.captureOutgoing ?? true
+    this.sendTeams = config.sendTeams ?? new Set()
     this.sink = sink
     this.cursors = cursors
     this.workspaces = config.workspaces.map(
@@ -246,6 +322,8 @@ export class SlackChannel implements Channel {
     }
     const existingIdx = this.workspaces.findIndex((w) => w.teamId === ws.teamId)
     if (existingIdx >= 0) {
+      const previous = this.workspaces[existingIdx]!
+      if (!previous.isSession) this.oauthFallback.set(ws.teamId, previous)
       this.workspaces[existingIdx] = ws
       console.log(`[slack] session workspace refreshed: ${ws.teamName} (${ws.teamId})`)
     } else {
@@ -253,6 +331,53 @@ export class SlackChannel implements Channel {
       console.log(`[slack] session workspace added: ${ws.teamName} (${ws.teamId})`)
     }
     return { teamId: ws.teamId, teamName: ws.teamName, allowed: true }
+  }
+
+  // ── For the inbox agents (agent-runs/slack-routes.ts) ──────────────────
+
+  /** Workspaces with a working session, in the order they were added. */
+  agentWorkspaces(): SlackWorkspaceInfo[] {
+    return this.workspaces
+      .filter((w) => w.teamId)
+      .map((w) => {
+        const listed = this.sendTeams.has(w.teamId)
+        return {
+          teamId: w.teamId,
+          teamName: w.teamName,
+          send: listed && w.canPost,
+          ...(listed && !w.canPost ? { sendBlocked: NO_POST_SCOPE } : {}),
+        }
+      })
+  }
+
+  /** By team id, or by the workspace's exact name (case aside). */
+  private workspace(team: string): SlackWorkspace {
+    const key = team.trim().toLowerCase()
+    const ws = this.workspaces.find((w) => w.teamId && (w.teamId.toLowerCase() === key || w.teamName.toLowerCase() === key))
+    if (!ws) throw new SlackTargetNotFoundError(`Организация Slack «${team}» не подключена или её сессия истекла`)
+    return ws
+  }
+
+  async conversationInfo(team: string, ref: string): Promise<SlackConversationInfo> {
+    return this.workspace(team).conversationInfo(ref)
+  }
+
+  async findConversations(team: string, opts: { query?: string; limit?: number } = {}): Promise<SlackConversationInfo[]> {
+    return this.workspace(team).findConversations(opts.query ?? '', opts.limit ?? 30)
+  }
+
+  async history(team: string, channel: string, opts: { limit?: number; thread?: string } = {}): Promise<SlackMessageInfo[]> {
+    return this.workspace(team).history(channel, opts.limit ?? 15, opts.thread)
+  }
+
+  /** Post as the user. The caller is responsible for the user's consent. */
+  async send(team: string, channel: string, text: string, threadTs?: string): Promise<SlackMessageInfo> {
+    const ws = this.workspace(team)
+    if (!this.sendTeams.has(ws.teamId)) {
+      throw new SlackSendDisabledError(`В организации «${ws.teamName}» отправка от имени пользователя не включена`)
+    }
+    if (!ws.canPost) throw new SlackSendDisabledError(`Slack «${ws.teamName}»: ${NO_POST_SCOPE}`)
+    return ws.send(channel, text, threadTs)
   }
 
   async start(): Promise<void> {
@@ -285,6 +410,26 @@ export class SlackChannel implements Channel {
     this.scheduleLoop(2000)
   }
 
+  /**
+   * A workspace whose credential stopped working: reading goes back to the
+   * OAuth token it replaced, or the workspace is dropped until the extension
+   * pushes a fresh session.
+   */
+  private retire(ws: SlackWorkspace): void {
+    const idx = this.workspaces.indexOf(ws)
+    if (idx < 0) return
+    // An OAuth token is all there is for its workspace: keep trying it, as before.
+    if (!ws.isSession) return
+    const fallback = this.oauthFallback.get(ws.teamId)
+    if (fallback) {
+      this.workspaces[idx] = fallback
+      console.warn(`[slack] session for ${ws.teamName} no longer works — reading is back on the OAuth token`)
+    } else {
+      this.workspaces.splice(idx, 1)
+      console.warn(`[slack] session for ${ws.teamName} no longer works — workspace dropped until a fresh one is pushed`)
+    }
+  }
+
   private scheduleLoop(delayMs: number): void {
     if (this.stopped || this.timer) return
     this.timer = setTimeout(() => void this.loop(), delayMs)
@@ -302,13 +447,16 @@ export class SlackChannel implements Channel {
     if (this.stopped || this.running) return
     this.running = true
     try {
-      for (const ws of this.workspaces) {
+      // A copy: retiring a workspace changes the list.
+      for (const ws of [...this.workspaces]) {
         if (this.stopped) break
         try {
           await ws.poll()
         } catch (err) {
+          ws.noteAuthFailure(err)
           console.error(`[slack] poll failed for ${ws.teamName}:`, err)
         }
+        if (ws.dead) this.retire(ws)
       }
     } finally {
       this.running = false
@@ -318,7 +466,8 @@ export class SlackChannel implements Channel {
   }
 }
 
-class SlackWorkspace {
+/** One workspace and its credential. Exported for tests. */
+export class SlackWorkspace {
   private web: WebClient
   private selfUserId = ''
   private selfName = ''
@@ -330,6 +479,17 @@ class SlackWorkspace {
   private historyBudget: HistoryBudget
   /** Round-robin offset into the conversation list across cycles. */
   private rrOffset = 0
+  /** A browser session (xoxc + cookie) rather than an OAuth token. */
+  readonly isSession: boolean
+  /** Set once Slack has refused the credential itself. */
+  dead = false
+  private namesPrimedAt = 0
+  /**
+   * Whether the token may post. An OAuth token lists its scopes and needs
+   * chat:write; a browser session has none to list and posts like the tab does.
+   */
+  canPost = false
+  private conversationsCache: { at: number; items: SlackConversation[] } | null = null
 
   constructor(
     token: string,
@@ -353,6 +513,7 @@ class SlackWorkspace {
         })
       : new WebClient(token)
     this.historyBudget = new HistoryBudget(historyBudgetPerMin)
+    this.isSession = !!cookie
   }
 
   async init(): Promise<void> {
@@ -360,11 +521,18 @@ class SlackWorkspace {
     this.selfUserId = (auth.user_id as string) ?? ''
     this.teamName = (auth.team as string) ?? '<unknown>'
     this.teamId = (auth.team_id as string) ?? ''
+    const scopes = (auth.response_metadata as { scopes?: string[] } | undefined)?.scopes
+    this.canPost = this.isSession || !scopes || scopes.length === 0 || scopes.includes('chat:write')
     this.selfName = await this.userName(this.selfUserId)
     this.searchAvailable = await this.probeSearch()
     console.log(
       `[slack] ${this.teamName}: mode=${this.searchAvailable ? 'search' : 'history-rr'}`
     )
+  }
+
+  /** Remember that Slack refused the credential, so the channel can stop using it. */
+  noteAuthFailure(err: unknown): void {
+    if (DEAD_SESSION.has(slackErrorCode(err))) this.dead = true
   }
 
   /** True if this token can call search.messages (has search:read.* scopes). */
@@ -464,6 +632,7 @@ class SlackWorkspace {
           console.warn(`[slack] search rate-limited (${this.teamName}); backing off ${retryAfter}s`)
           return // cursor untouched; retry next cycle
         }
+        this.noteAuthFailure(err)
         console.error(`[slack] search failed (${this.teamName}):`, err)
         return
       }
@@ -714,6 +883,174 @@ class SlackWorkspace {
           ? { recipientName: await this.userName(conv.user) }
           : {}),
       },
+    }
+  }
+
+  // ── For the inbox agents ───────────────────────────────────────────────
+
+  /** Slack's answer as one of our errors, so the routes can say what to do next. */
+  private agentError(err: unknown): Error {
+    const code = slackErrorCode(err)
+    if (DEAD_SESSION.has(code)) {
+      this.dead = true
+      return new SlackSessionError(
+        `Сессия Slack в «${this.teamName}» больше не действует (${code}). Пользователю нужно открыть этот Slack в Chrome — расширение передаст новую сессию.`
+      )
+    }
+    if (NO_TARGET.has(code)) return new SlackTargetNotFoundError(`Slack «${this.teamName}»: ${code}`)
+    if (code === 'missing_scope') {
+      const needed = (err as { data?: { needed?: string } })?.data?.needed
+      return new SlackSendDisabledError(`Slack «${this.teamName}»: у приложения нет права ${needed || 'на это действие'}`)
+    }
+    const retryAfter = retryAfterFromError(err)
+    if (retryAfter !== null) return new Error(`Slack ограничил частоту запросов, повтори через ${retryAfter} с`)
+    return new Error(code || (err as Error).message || String(err))
+  }
+
+  /**
+   * Fill the name cache in bulk (users.list, up to 1000 people) so a list of
+   * DMs does not cost one request per person. Best-effort, at most hourly.
+   */
+  private async primeNames(): Promise<void> {
+    if (Date.now() - this.namesPrimedAt < 60 * 60 * 1000) return
+    this.namesPrimedAt = Date.now()
+    try {
+      let cursor: string | undefined
+      let pages = 0
+      do {
+        const res = await this.web.users.list({ limit: 200, cursor })
+        for (const m of (res.members ?? []) as Array<{ id?: string; real_name?: string; name?: string; deleted?: boolean }>) {
+          if (m.id && !m.deleted) this.nameCache.set(m.id, m.real_name || m.name || m.id)
+        }
+        cursor = res.response_metadata?.next_cursor || undefined
+        pages++
+      } while (cursor && pages < 5)
+    } catch (err) {
+      console.warn(`[slack] users.list failed (${this.teamName}): ${slackErrorCode(err) || (err as Error).message}`)
+    }
+  }
+
+  private async describe(conv: SlackConversation, resolvePeer: boolean): Promise<SlackConversationInfo> {
+    const kind: SlackConversationInfo['kind'] = conv.is_im ? 'dm' : conv.is_mpim ? 'group_dm' : conv.is_private || conv.is_group ? 'private' : 'channel'
+    const peerId = conv.is_im ? (conv.user ?? null) : null
+    const name =
+      kind === 'dm'
+        ? resolvePeer
+          ? await this.userName(peerId ?? undefined)
+          : (this.nameCache.get(peerId ?? '') ?? peerId ?? '')
+        : (conv.name ?? '')
+    return { teamId: this.teamId, teamName: this.teamName, id: conv.id, kind, name: name || conv.id, peerId }
+  }
+
+  /**
+   * The DM with a person. An existing one is found in the user's own list,
+   * which every token can read; one that never existed has to be opened, and
+   * an OAuth token needs im:write for that.
+   */
+  private async dmWith(userId: string): Promise<string> {
+    if (!this.conversationsCache || Date.now() - this.conversationsCache.at > 10 * 60 * 1000) {
+      this.conversationsCache = { at: Date.now(), items: await this.listConversations() }
+    }
+    const existing = this.conversationsCache.items.find((c) => c.is_im && c.user === userId)
+    if (existing) return existing.id
+    try {
+      const opened = await this.web.conversations.open({ users: userId })
+      const id = (opened.channel as { id?: string } | undefined)?.id
+      if (id) return id
+    } catch (err) {
+      if (slackErrorCode(err) !== 'missing_scope') throw err
+    }
+    throw new SlackTargetNotFoundError(`Slack «${this.teamName}»: личного чата с ${userId} ещё нет, а открыть новый приложение не может`)
+  }
+
+  /** `ref` is a conversation id, or a user id for the DM with that person. */
+  async conversationInfo(ref: string): Promise<SlackConversationInfo> {
+    try {
+      let id = ref
+      if (USER_ID.test(ref)) id = await this.dmWith(ref)
+      const res = await this.web.conversations.info({ channel: id })
+      return await this.describe(res.channel as SlackConversation, true)
+    } catch (err) {
+      throw err instanceof SlackTargetNotFoundError ? err : this.agentError(err)
+    }
+  }
+
+  /** The user's conversations whose name (or DM partner's name) contains `query`. */
+  async findConversations(query: string, limit: number): Promise<SlackConversationInfo[]> {
+    try {
+      if (!this.conversationsCache || Date.now() - this.conversationsCache.at > 10 * 60 * 1000) {
+        this.conversationsCache = { at: Date.now(), items: await this.listConversations() }
+      }
+      await this.primeNames()
+    } catch (err) {
+      throw this.agentError(err)
+    }
+    const q = query.trim().toLowerCase().replace(/^[#@]/, '')
+    const out: SlackConversationInfo[] = []
+    for (const conv of this.conversationsCache.items) {
+      const info = await this.describe(conv, false)
+      if (q && !info.name.toLowerCase().includes(q) && info.id.toLowerCase() !== q) continue
+      out.push(info)
+      if (out.length >= limit) break
+    }
+    return out
+  }
+
+  private async toMessageInfo(msg: SlackMessage & { thread_ts?: string; username?: string }): Promise<SlackMessageInfo> {
+    return {
+      ts: msg.ts,
+      date: slackTsToIso(msg.ts),
+      from: msg.user ? await this.userName(msg.user) : (msg.username ?? 'bot'),
+      fromId: msg.user ?? null,
+      outgoing: !!msg.user && msg.user === this.selfUserId,
+      text: await this.resolveMentions(msg.text ?? ''),
+      threadTs: msg.thread_ts ?? null,
+    }
+  }
+
+  /** Latest messages of a conversation, or of one thread in it; newest first. */
+  async history(channel: string, limit: number, thread?: string): Promise<SlackMessageInfo[]> {
+    try {
+      const res = thread
+        ? await this.web.conversations.replies({ channel, ts: thread, limit })
+        : await this.web.conversations.history({ channel, limit })
+      const messages = ((res.messages ?? []) as Array<SlackMessage & { thread_ts?: string; username?: string }>)
+        .filter((m) => !m.subtype || m.subtype === 'thread_broadcast' || m.subtype === 'bot_message')
+        .sort((a, b) => compareSlackTs(b.ts, a.ts))
+        .slice(0, limit)
+      const out: SlackMessageInfo[] = []
+      for (const m of messages) out.push(await this.toMessageInfo(m))
+      return out
+    } catch (err) {
+      throw this.agentError(err)
+    }
+  }
+
+  /** Post plain text as the user, optionally into a thread. */
+  async send(channel: string, text: string, threadTs?: string): Promise<SlackMessageInfo> {
+    let ts: string
+    try {
+      const res = await this.web.chat.postMessage({ channel, text, ...(threadTs ? { thread_ts: threadTs } : {}) })
+      ts = (res.ts as string | undefined) ?? ''
+      if (!ts) throw new Error('Slack не вернул идентификатор сообщения')
+    } catch (err) {
+      throw this.agentError(err)
+    }
+    let permalink: string | null = null
+    try {
+      permalink = ((await this.web.chat.getPermalink({ channel, message_ts: ts })).permalink as string | undefined) ?? null
+    } catch {
+      // The message is out; a missing link is not a failure.
+    }
+    return {
+      ts,
+      date: slackTsToIso(ts),
+      from: this.selfName,
+      fromId: this.selfUserId,
+      outgoing: true,
+      text,
+      threadTs: threadTs ?? null,
+      permalink,
     }
   }
 

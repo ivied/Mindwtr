@@ -107,6 +107,38 @@ from "Доступы агентов") turns it back on at once, without a provis
 The skill ships with the runner (`skills/telegram/SKILL.md`) and is copied to
 `~/.claude/skills/telegram/` while the access is active.
 
+### Slack
+
+The user's own account in their Slack workspaces, through the tokens ai-service
+already reads Slack with (`apps/ai-service/src/agent-runs/slack-routes.ts`):
+
+| Route | What it does |
+|---|---|
+| `GET /v1/slack/workspaces` | workspaces with a working token; `send` says where a message can be posted |
+| `GET /v1/slack/conversations?team=&q=&limit=` | the user's channels and DMs by name |
+| `GET /v1/slack/conversations/:team/:channel` | one conversation, resolved; a user id stands for the DM with that person |
+| `GET /v1/slack/conversations/:team/:channel/messages?limit=&thread=` | the latest messages, or one thread |
+| `POST /v1/slack/send` `{ runId, team, channel, text, threadTs? }` | post plain text as the user |
+
+Posting is checked on the server the same way as in Telegram: the run's turn
+must have started with an approved confirmation, `text` is the approved draft,
+and the approved target names the workspace, the conversation's real name and
+its id (every route returns that line ready to copy, as `target`). One approval
+posts one message.
+
+Two more switches sit in front of that. A workspace takes posts only when its
+team id is in `SLACK_SEND_TEAMS` (ai-service; empty means the agents get no
+Slack routes at all), and only when its token may post: an OAuth user token
+needs the `chat:write` user scope, which is added in the Slack app's settings
+and takes effect after the app is reinstalled to the workspace. A workspace
+that is listed but cannot post shows `send: false` with the reason, so an agent
+knows before it starts that it can only leave a draft.
+
+The registry row works as for Telegram: "Отозвать" closes every route, read
+scope keeps reading and refuses posting, asking for "Slack" again switches it
+back on without a provisioning run. The skill ships with the runner
+(`skills/slack/SKILL.md`).
+
 ### The assistant chat
 
 A Telegram group of the user, their human assistant and the bot, where agents

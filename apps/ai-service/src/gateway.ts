@@ -126,6 +126,8 @@ const server = createHttpServer({
     // The account's client lives in the full service, which also serves
     // /v1/telegram/* and /v1/assistant/*; here it is enough to know it exists.
     telegramElsewhere: !!env('TELEGRAM_API_ID') && !!env('TELEGRAM_API_HASH'),
+    // Same for Slack: the sessions are in the full service, which serves /v1/slack/*.
+    slackElsewhere: !!env('SLACK_SEND_TEAMS'),
   },
 })
 
