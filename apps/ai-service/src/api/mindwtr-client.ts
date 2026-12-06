@@ -189,6 +189,13 @@ export class MindwtrClient {
     return 'project' in data ? data.project : data
   }
 
+  async listProjects(): Promise<MindwtrProject[]> {
+    const res = await fetch(`${this.baseUrl}/v1/projects`, { headers: this.headers })
+    if (!res.ok) throw new Error(`listProjects failed: ${res.status} ${await res.text()}`)
+    const data = (await res.json()) as MindwtrProject[] | { projects?: MindwtrProject[] }
+    return Array.isArray(data) ? data : (data.projects ?? [])
+  }
+
   async healthCheck(): Promise<boolean> {
     try {
       const res = await fetch(`${this.baseUrl}/health`)

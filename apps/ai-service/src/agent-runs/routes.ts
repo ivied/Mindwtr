@@ -15,6 +15,7 @@ import { circleLine } from '../memory/circle'
 import { mountAssistantRoutes, type AssistantRoutesDeps } from './assistant-routes'
 import { mountSessionReviewRoutes, type SessionReviewMindwtr, type SessionReviewStore } from './session-review-routes'
 import { mountSessionRoutes, type SessionStore } from './session-routes'
+import { mountStewardRoutes } from './steward-routes'
 import {
   stateOfPending,
   type AccessSpec,
@@ -38,6 +39,8 @@ export interface AgentRunsMindwtr {
   search(query: string): Promise<{ tasks: Task[]; projects: unknown[] }>
   /** Needed by the session reviews only. */
   createTask?(params: CreateTaskParams): Promise<Task>
+  /** Project titles for the steward's task list; optional. */
+  listProjects?(): Promise<Array<{ id: string; title: string }>>
 }
 
 export interface AgentRunsHttpDeps {
@@ -334,6 +337,13 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
     const tasks: SessionReviewMindwtr = { listTasks: (p) => mindwtr.listTasks(p), getTask: (id) => mindwtr.getTask(id), updateTask: (id, u) => mindwtr.updateTask(id, u), createTask }
     mountSessionReviewRoutes(app, { reviews: deps.sessionReviews, mindwtr: tasks, runnerToken: deps.runnerToken, log: deps.log })
   }
+  const listProjects = mindwtr.listProjects?.bind(mindwtr)
+  mountStewardRoutes(app, {
+    store,
+    mindwtr: { listTasks: (p) => mindwtr.listTasks(p), ...(listProjects ? { listProjects } : {}) },
+    runnerToken: deps.runnerToken,
+    log: deps.log,
+  })
 
   /** A provisioning run ended: tell every task run that was waiting for it. */
   const wakeParent = (child: AgentRunRecord, access: AccessSpec | null, why = ''): void => {

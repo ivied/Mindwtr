@@ -304,6 +304,11 @@ export class AgentRunStore {
     return r ? toRecord(r) : null
   }
 
+  /** Every task that has ever had a run, in any state (closed included). */
+  taskIdsWithRuns(): Set<string> {
+    return new Set(this.db.query<{ task_id: string }, []>('SELECT DISTINCT task_id FROM agent_runs').all().map((r) => r.task_id))
+  }
+
   /** Queue a run for a task. Idempotent: an existing active run is returned as-is. */
   enqueue(input: EnqueueInput): { run: AgentRunRecord; created: boolean } {
     const existing = this.activeForTask(input.taskId)

@@ -15,6 +15,7 @@ import { AgentKnowledge } from '../agent-runs/AgentKnowledge';
 import { AgentLanes } from '../agent-runs/AgentLanes';
 import { AgentRunActions, AgentRunLog, StateChip } from '../agent-runs/AgentRunParts';
 import { SessionTails } from '../agent-runs/SessionTails';
+import { StewardBlock } from '../agent-runs/StewardBlock';
 import {
     STATE_LABEL,
     elapsedMs,
@@ -243,6 +244,7 @@ export function AgentsView() {
                         ))}
                     </ul>
                 ) : null}
+                <StewardBlock />
                 <SessionTails />
                 <AgentKnowledge refresh={board.knowledgeTick} />
                 <AgentAccesses accesses={list?.accesses ?? []} busy={busy} act={board.act} onStarted={board.pick} />

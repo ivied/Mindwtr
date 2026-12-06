@@ -308,6 +308,44 @@ export function dismissSessionReview(sessionId: string): Promise<{ review: Sessi
     return post(`/v1/session-reviews/${encodeURIComponent(sessionId)}/dismiss`);
 }
 
+/** Something the steward found broken, or waiting for the user. */
+export interface StewardIssue {
+    key: string;
+    title: string;
+    detail: string;
+    needsUser: boolean;
+    since: string;
+}
+
+export interface StewardAction {
+    at: string;
+    kind: 'start' | 'resume' | 'skip' | 'note';
+    title: string;
+    text: string;
+    taskId?: string;
+    runId?: string;
+}
+
+/** The latest pass of the steward (apps/agent-runner/src/steward.ts). */
+export interface StewardReport {
+    at: string;
+    nextAt: string;
+    model: { name: string | null; fallback: boolean; called: boolean };
+    quota: { weekPct: number | null; modelPct: number | null; todayPct: number | null; dailyLimitPct: number | null };
+    issues: StewardIssue[];
+    today: {
+        started: Array<{ taskId: string; title: string; why: string; at: string }>;
+        resumed: Array<{ runId: string; title: string; count: number; at: string }>;
+        skipped: number;
+    };
+    lastActions: StewardAction[];
+    note: string;
+}
+
+export function getStewardReport(): Promise<{ report: StewardReport | null }> {
+    return request('/v1/steward/report');
+}
+
 export function taskFromSessionReview(sessionId: string): Promise<{ review: SessionReview; taskId: string }> {
     return post(`/v1/session-reviews/${encodeURIComponent(sessionId)}/task`);
 }

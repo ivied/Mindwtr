@@ -202,11 +202,12 @@ export function reviewDue(db: Database, now: Date, hour: number): boolean {
   return true
 }
 
-/** A headless Claude run with no tools: the prompt in, the text out. */
+/** A headless Claude run with no tools: the prompt in, the text out. An empty `model` leaves Claude Code's default. */
 export function askClaude(bin: string, model: string, timeoutMs = 120_000): (prompt: string) => Promise<string> {
   return (prompt) =>
     new Promise((resolve, reject) => {
-      const child = spawn(bin, ['-p', '--model', model, '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--output-format', 'json'], {
+      const modelArgs = model ? ['--model', model] : []
+      const child = spawn(bin, ['-p', ...modelArgs, '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--output-format', 'json'], {
         cwd: homedir(),
         stdio: ['pipe', 'pipe', 'pipe'],
       })

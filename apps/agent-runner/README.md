@@ -311,3 +311,54 @@ bun run src/session-review.ts --dry    # what would be sent, nothing marked
 Settings: `SESSION_REVIEW=0`, `SESSION_REVIEW_HOUR`, `SESSION_REVIEW_MODEL`
 (default `sonnet`), `SESSION_REVIEW_DAYS` (default 3), `SESSION_REVIEW_MAX`
 (default 30). The conversation text is sent to the model with secrets masked.
+
+## The steward ("Дежурный")
+
+A pass inside the runner (`src/steward.ts`, off unless `STEWARD=1`) that keeps
+the agents going while nobody watches. It decides what to start and never does
+task work: a run it starts is an ordinary run, with the same confirmations and
+guard as one the user started. Every `STEWARD_EVERY_MIN` minutes it:
+
+1. reads the system over ai-service — `/health`, `/v1/agent-runs`,
+   `/v1/slack/workspaces`, the detector queue (`/v1/backfill/proposals`),
+   source arrivals (`/v1/status/dashboard`), the open `next` and `inbox` tasks
+   (`GET /v1/steward/tasks`, which also says whether a task ever had a run) and
+   the weekly quota (`src/quota.ts`); no model;
+2. resumes a run in `error` or `stopped` whose error is the per-turn budget, the
+   turn timeout or a lost runner (`POST /v1/agent-runs/:id/reply {kind:"resume"}`),
+   at most 3 times a run a day; a lost run gets 10 minutes to come back by
+   itself first. Runs waiting on the user are never touched;
+3. lists issues: a health component down, a source silent for longer than
+   `STEWARD_SILENCE_HOURS`, a Slack workspace that cannot post, the daily hold or
+   quota nearly used, a detector queue over 300, a run in `error` for another
+   reason, a run that used its 3 resumes;
+4. when a slot is free, the day's cap is not reached, new runs are not on hold
+   and the candidate tasks (never had a run, not skipped in the last 3 days)
+   changed since the last call or 6 hours passed, asks a model once, without
+   tools, which of them an agent can finish end-to-end with the accesses it has
+   (rules in `STEWARD_RULES`). It starts those through `POST /v1/agent-runs {taskId}`
+   — the same call as the agent button on a task — and remembers the skipped ones
+   with the reason. If the model's weekly window is at 95 % it uses
+   `STEWARD_MODEL_FALLBACK`; if the whole week is, it makes no call;
+5. writes `state.json` and a line per action to `journal.md`, and sends its report
+   to `POST /v1/steward/report`; the Agents view shows it as «Дежурный».
+
+The journal is what the next pass remembers: its tail goes into the prompt.
+
+```
+bun run src/steward.ts --dry    # one pass: what it would do, nothing changed
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `STEWARD` | off | `1` turns the passes on |
+| `STEWARD_EVERY_MIN` | `30` | minutes between passes |
+| `STEWARD_MAX_RUNS_PER_DAY` | `5` | runs it may start a day (resumes not counted) |
+| `STEWARD_MODEL` | `AGENT_RUNNER_MODEL`, else Claude Code's default | model that picks tasks |
+| `STEWARD_MODEL_FALLBACK` | `opus` | used when that model's weekly window is at 95 % |
+| `STEWARD_SILENCE_HOURS` | `screen=18,chat=48,telegram=48` | how long a source may stay silent |
+| `STEWARD_STATE_FILE` | `~/.local/share/gtd-agents/steward/state.json` | counters, skips, first-seen times |
+| `STEWARD_JOURNAL` | `~/.local/share/gtd-agents/steward/journal.md` | one line per action |
+
+The installer copies the `STEWARD*` settings into the launchd plist from its own
+environment or, failing that, from `docker/.env`.
