@@ -820,11 +820,10 @@ export function stewardApi(baseUrl: string, token: string, runnerToken: string, 
       const pending = ((await res.json()) as { pending?: unknown }).pending
       return typeof pending === 'number' ? pending : null
     },
-    // Not asked: /v1/status/dashboard runs minutes of synchronous work on the
-    // worker's only thread (seen 2026-12-06: every pass froze ai-worker for
-    // 7–8 minutes). The silent-source check stays off until there is a cheap
-    // endpoint for last-arrival times.
-    dashboard: async () => null,
+    // Cheap since 2026-12-06 (indexes on events.ingested_at). Before that one
+    // call froze ai-worker for minutes — if arrival times ever get slow again,
+    // drop this call rather than let a pass stall the worker.
+    dashboard: () => json('/v1/status/dashboard'),
     tasks: async () => ((await json('/v1/steward/tasks')) as { tasks: StewardTask[] }).tasks,
     resume: async (runId) => void (await post(`/v1/agent-runs/${encodeURIComponent(runId)}/reply`, { kind: 'resume', text: '' })),
     start: async (taskId) => {
