@@ -134,6 +134,8 @@ describe('MemoryStore.facts', () => {
     expect(active).toHaveLength(1)
     expect(active[0]!.statement).toBe('Sergey works on Phase B')
     expect(store.countFacts()).toBe(2)
+    // The dashboard's number: facts still in force, counted without loading them.
+    expect(store.countActiveFacts()).toBe(1)
   })
 
   it('does not supersede when factType differs', () => {

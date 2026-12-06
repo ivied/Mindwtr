@@ -288,7 +288,7 @@ export function createHttpServer(config: HttpServerConfig) {
       ? {
           events: mem.countEvents(),
           facts: mem.countFacts(),
-          activeFacts: mem.allActiveFacts(1000).length,
+          activeFacts: mem.countActiveFacts(),
           eventsToday: mem.countEventsSince(startOfDay.toISOString()),
           latestEventAt: mem.latestEventIngestedAt(),
         }
@@ -1227,7 +1227,7 @@ function mountMemoryRoutes(app: Hono, deps: MemoryHttpDeps): void {
     return c.json({
       events: deps.store.countEvents(),
       facts: deps.store.countFacts(),
-      activeFacts: deps.store.allActiveFacts(1000).length,
+      activeFacts: deps.store.countActiveFacts(),
       recentDailySummaries: deps.store.recentDailySummaries(30).length,
       vecAvailable: deps.store.vecAvailable,
     })

@@ -125,6 +125,10 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
 CREATE INDEX IF NOT EXISTS idx_events_source_app ON events(source, app);
 CREATE INDEX IF NOT EXISTS idx_events_content_hash ON events(content_hash);
+-- The status dashboard asks "what arrived lately" and "when did each source
+-- last deliver"; without these every such question read all of events.
+CREATE INDEX IF NOT EXISTS idx_events_ingested_at ON events(ingested_at);
+CREATE INDEX IF NOT EXISTS idx_events_source_ingested ON events(source, ingested_at);
 
 -- FTS over body+title. content='events' keeps storage contentless (no row duplication).
 CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
