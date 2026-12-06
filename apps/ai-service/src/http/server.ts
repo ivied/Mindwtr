@@ -426,10 +426,14 @@ export function createHttpServer(config: HttpServerConfig) {
   // the commitment batcher, which paces them like normal traffic. Idempotent:
   // re-invoking skips captures that gained a proposal since the last run
   // (not-actionable verdicts leave no trace and will be re-judged).
+  // `from`/`to` bound when the capture was stored; `capturedSince` also leaves
+  // out messages written before that moment — a source that came back after a
+  // long silence stores months of old messages in one go, and those should not
+  // come back as fresh cards.
   if (config.backfill) {
     const backfill = config.backfill
     app.post('/v1/backfill/proposals', async (c) => {
-      let body: { from?: string; to?: string; dryRun?: boolean; limit?: number }
+      let body: { from?: string; to?: string; capturedSince?: string; dryRun?: boolean; limit?: number }
       try {
         body = await c.req.json()
       } catch {
@@ -444,6 +448,11 @@ export function createHttpServer(config: HttpServerConfig) {
         new Date(from).toISOString(),
         new Date(to).toISOString()
       )
+      if (body.capturedSince !== undefined) {
+        const since = Date.parse(body.capturedSince)
+        if (!Number.isFinite(since)) return c.json({ error: 'capturedSince must be an ISO timestamp' }, 400)
+        records = records.filter((r) => Date.parse(r.capturedAt) >= since)
+      }
       if (body.limit && body.limit > 0) records = records.slice(0, body.limit)
       if (!body.dryRun) {
         for (const record of records) backfill.enqueue(record)
