@@ -120,6 +120,11 @@ services:
       - AI_SERVICE_PUBLIC_URL=${AI_SERVICE_PUBLIC_URL:-${VITE_AI_SERVICE_URL:-https://ai.kurdy.uk}}
       - AGENT_RUNS_DAILY_QUOTA_PCT=${AGENT_RUNS_DAILY_QUOTA_PCT:-10}
       - AGENT_RUNS_DAILY_BUDGET_USD=${AGENT_RUNS_DAILY_BUDGET_USD:-100}
+      # QA reviewer of finished task runs (the gateway runs it; needs LLM_BASE_URL
+      # and LLM_API_KEY). 0 = off. A run goes back to its agent at most MAX_RETURNS times.
+      - AGENT_REVIEW=${AGENT_REVIEW:-1}
+      - AGENT_REVIEW_MODEL=${AGENT_REVIEW_MODEL:-cx/gpt-6.2-astra}
+      - AGENT_REVIEW_MAX_RETURNS=${AGENT_REVIEW_MAX_RETURNS:-2}
       # Runner-only token (written to docker/.env by apps/agent-runner/install-launchd.sh).
       - AGENT_RUNNER_TOKEN=${AGENT_RUNNER_TOKEN:-}
       - HTTP_PORT=${HTTP_PORT:-3030}

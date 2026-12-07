@@ -16,6 +16,7 @@ import { mountAssistantRoutes, type AssistantRoutesDeps } from './assistant-rout
 import { mountSessionReviewRoutes, type SessionReviewMindwtr, type SessionReviewStore } from './session-review-routes'
 import { mountSessionRoutes, type SessionStore } from './session-routes'
 import { mountStewardRoutes } from './steward-routes'
+import type { RunReviewer } from './review'
 import {
   stateOfPending,
   type AccessSpec,
@@ -91,6 +92,11 @@ export interface AgentRunsHttpDeps {
   sessions?: SessionStore
   /** Morning reviews of the user's own sessions. Mounts /v1/session-reviews/*. */
   sessionReviews?: SessionReviewStore
+  /**
+   * QA reviewer of finished task runs (./review). Set in the gateway only —
+   * the worker mounts these routes too, and a run must not be reviewed twice.
+   */
+  reviewer?: RunReviewer
   now?: () => Date
   log?: (msg: string) => void
 }
@@ -504,6 +510,7 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
       dailyQuotaPct,
       hold: holdReason(),
       today: store.closedSince(startOfLocalDay(now())),
+      reviewsToday: store.reviewsSince(startOfLocalDay(now())),
       runnerSeenAt: store.lastRunnerSeenAt(),
       accesses: store.listAccesses(),
       now: now().toISOString(),
@@ -858,6 +865,15 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
       wakeParent(run, access, run.result?.summary ?? '')
     }
     log(`finish ${id.slice(0, 8)} → ${run.state}`)
+    // A task run that says it is done goes past the reviewer before the user sees it.
+    if (wasRunning && !provisioning && run.state === 'done' && deps.reviewer) {
+      try {
+        const reviewed = deps.reviewer.start(run.id)
+        if (reviewed) return c.json({ run: view(reviewed) })
+      } catch (err) {
+        log(`review not started for ${id.slice(0, 8)}: ${(err as Error).message}`)
+      }
+    }
     return c.json({ run: view(run) })
   })
 }

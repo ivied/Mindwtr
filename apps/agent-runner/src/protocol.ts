@@ -92,6 +92,8 @@ export interface RunReply {
   kind: 'answer' | 'approve' | 'reject' | 'message' | 'resume'
   text: string
   images?: RunImageRef[]
+  /** The message comes from the QA reviewer (another model), not from the user. */
+  from?: 'reviewer'
 }
 
 export type RunEventKind = 'say' | 'tool' | 'tool_result' | 'user' | 'done' | 'error'

@@ -112,6 +112,24 @@ export interface KnowledgeItem {
     createdAt: string;
 }
 
+/**
+ * What the QA reviewer (a second model) made of the run's latest finished turn.
+ * `pending`: being checked, not shown to the user yet; `returned`: sent back to
+ * the agent; `flagged`: it would have been sent back again, but the limit was
+ * reached — the critical items are for the user.
+ */
+export interface RunReview {
+    status: 'pending' | 'accepted' | 'returned' | 'flagged' | 'failed';
+    /** How many times the run was sent back so far. */
+    rounds: number;
+    model: string | null;
+    at: string | null;
+    startedAt: string | null;
+    critical: string[];
+    notes: string[];
+    error?: string;
+}
+
 export interface AgentRun {
     id: string;
     /** `provision` = a run that connects an access rather than working a task. */
@@ -126,6 +144,8 @@ export interface AgentRun {
     origin?: 'user' | 'inbox' | 'autorun' | 'steward' | null;
     /** The steward's reason for picking the task. */
     originNote?: string | null;
+    /** The QA reviewer's view of the latest finished turn; absent or null = never reviewed. */
+    review?: RunReview | null;
     state: AgentRunState;
     sessionId: string | null;
     cwd: string | null;
@@ -167,6 +187,8 @@ export interface AgentRunList {
     hold?: HoldReason | null;
     /** Task runs closed today, by what their result proposed: the task finished, or went back to the user. */
     today?: { done: number; returned: number };
+    /** Reviews that ended today: runs the reviewer accepted, and how many times work was sent back. */
+    reviewsToday?: { accepted: number; returned: number };
     /** How long an agent usually works on a task, from the latest finished runs; null when there are too few. */
     usualRunMs?: number | null;
     runnerSeenAt: string | null;

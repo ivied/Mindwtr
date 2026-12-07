@@ -49,7 +49,9 @@ export function useAgentRunsBoard() {
         return () => clearInterval(t);
     }, [runs]);
 
-    const waiting = useMemo(() => decisionQueue(runs, later), [runs, later]);
+    // Against the server clock: a run under review is held back for a few minutes of server time.
+    const skewMs = feed.skewMs;
+    const waiting = useMemo(() => decisionQueue(runs, later, Date.now() + skewMs), [runs, later, skewMs]);
     const focus: AgentRun | null = (picked ? runs.find((r) => r.id === picked) : null) ?? waiting[0] ?? null;
     const focusId = focus?.id ?? null;
     const focusState = focus?.state ?? null;

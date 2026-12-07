@@ -40,9 +40,28 @@ const YOU_ORDER: Partial<Record<AgentRunState, number>> = {
     done: 4,
 };
 
-/** Lane of a run: one whose access is being connected waits on an agent, not on the user. */
-export function laneOfRun(run: AgentRun): Lane | null {
-    return waitsOnProvision(run) ? 'queued' : laneOf(run.state);
+/**
+ * A review that has not ended after this long is taken for stuck, and the run
+ * goes to the user anyway: a reviewer that hangs must not hide finished work.
+ */
+export const REVIEW_STUCK_MS = 3 * 60_000;
+
+/** True while the QA reviewer is checking a finished run (and has not been at it for too long). */
+export function inReview(run: Pick<AgentRun, 'state' | 'review'>, nowMs: number = Date.now()): boolean {
+    const review = run.review;
+    if (run.state !== 'done' || review?.status !== 'pending' || !review.startedAt) return false;
+    const started = Date.parse(review.startedAt);
+    return Number.isFinite(started) && nowMs - started < REVIEW_STUCK_MS;
+}
+
+/**
+ * Lane of a run: one whose access is being connected waits on an agent, not on
+ * the user; one being reviewed is still being worked on.
+ */
+export function laneOfRun(run: AgentRun, nowMs: number = Date.now()): Lane | null {
+    if (waitsOnProvision(run)) return 'queued';
+    if (inReview(run, nowMs)) return 'running';
+    return laneOf(run.state);
 }
 
 /** What a task card shows about the agent that has the task. */
@@ -71,9 +90,9 @@ export function taskRunMarks(runs: AgentRun[], prev: ReadonlyMap<string, TaskRun
     return next;
 }
 
-export function needsYou(runs: AgentRun[]): AgentRun[] {
+export function needsYou(runs: AgentRun[], nowMs: number = Date.now()): AgentRun[] {
     return runs
-        .filter((r) => laneOfRun(r) === 'you')
+        .filter((r) => laneOfRun(r, nowMs) === 'you')
         .sort(
             (a, b) =>
                 (YOU_ORDER[a.state] ?? 9) - (YOU_ORDER[b.state] ?? 9) || a.updatedAt.localeCompare(b.updatedAt),
@@ -89,8 +108,8 @@ export function stopKey(run: AgentRun): string {
 }
 
 /** The decision queue with the ones put off for later moved to the end, in the order they were put off. */
-export function decisionQueue(runs: AgentRun[], later: readonly string[]): AgentRun[] {
-    const waiting = needsYou(runs);
+export function decisionQueue(runs: AgentRun[], later: readonly string[], nowMs: number = Date.now()): AgentRun[] {
+    const waiting = needsYou(runs, nowMs);
     const rank = (r: AgentRun) => later.indexOf(stopKey(r));
     return [...waiting.filter((r) => rank(r) < 0), ...waiting.filter((r) => rank(r) >= 0).sort((a, b) => rank(a) - rank(b))];
 }

@@ -19,6 +19,8 @@ export interface AgentRunsFeed {
 
 const POLL_ACTIVE_MS = 3_000;
 const POLL_IDLE_MS = 15_000;
+/** How long a pending review keeps the poll fast (the view gives up on it after 3 minutes). */
+const REVIEW_POLL_MS = 4 * 60_000;
 
 let snapshot: AgentRunsFeed = { list: null, error: null, skewMs: 0 };
 const listeners = new Set<() => void>();
@@ -47,7 +49,14 @@ export async function refreshAgentRuns(): Promise<void> {
 function schedule(): void {
     clearTimeout(timer);
     if (listeners.size === 0) return;
-    const active = snapshot.list?.items.some((r) => r.state === 'running' || r.state === 'queued') ?? false;
+    // A run under review is about to land with the user or go back to work: poll it like a working one
+    // (for the few minutes a review may take — a stuck one must not keep the poll fast).
+    const serverNow = Date.now() + snapshot.skewMs;
+    const reviewing = (startedAt: string | null | undefined) => !!startedAt && serverNow - Date.parse(startedAt) < REVIEW_POLL_MS;
+    const active =
+        snapshot.list?.items.some(
+            (r) => r.state === 'running' || r.state === 'queued' || (r.review?.status === 'pending' && reviewing(r.review.startedAt)),
+        ) ?? false;
     timer = setTimeout(() => void loop(), active ? POLL_ACTIVE_MS : POLL_IDLE_MS);
 }
 

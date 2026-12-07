@@ -9,14 +9,16 @@
  */
 
 import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import type { AgentRun, HoldReason } from '../../lib/agent-runs-client';
+import type { AgentRun, AgentRunList, HoldReason } from '../../lib/agent-runs-client';
 import { cn } from '../../lib/utils';
 import { TONE } from './AgentRunParts';
 import { StepLine, TimeRing, useRowMoves } from './lane-motion';
+import { QaRow, qaSummary } from './QaRow';
 import {
     USUAL_RUN_FALLBACK_MS,
     elapsedMs,
     formatElapsed,
+    inReview,
     laneOfRun,
     needLabel,
     nowLine,
@@ -40,14 +42,18 @@ interface AgentLanesProps {
     hold: HoldReason | null;
     /** How long an agent usually works on a task; null until it can be measured. */
     usualMs: number | null;
+    /** Today's reviews as the server counts them (closed runs included). */
+    reviewsToday?: AgentRunList['reviewsToday'];
     onPick: (runId: string) => void;
 }
 
-export function AgentLanes({ runs, waiting, focusId, serverNow, hold, usualMs, onPick }: AgentLanesProps) {
+export function AgentLanes({ runs, waiting, focusId, serverNow, hold, usualMs, reviewsToday, onPick }: AgentLanesProps) {
     const [unfolded, setUnfolded] = useState(false);
     const root = useRef<HTMLElement>(null);
-    const queued = runs.filter((r) => laneOfRun(r) === 'queued');
-    const working = runs.filter((r) => laneOfRun(r) === 'running');
+    const queued = runs.filter((r) => laneOfRun(r, serverNow) === 'queued');
+    // A finished run under review counts as worked on, but it has its own row below.
+    const working = runs.filter((r) => laneOfRun(r, serverNow) === 'running' && !inReview(r, serverNow));
+    const qa = qaSummary(runs, reviewsToday, serverNow);
     // The run on the card is never hidden behind "N more".
     const folded = !unfolded && waiting.length > WAITING_SHOWN && waiting.findIndex((r) => r.id === focusId) < WAITING_SHOWN;
     const shown = folded ? waiting.slice(0, WAITING_SHOWN) : waiting;
@@ -56,7 +62,7 @@ export function AgentLanes({ runs, waiting, focusId, serverNow, hold, usualMs, o
     const inLane = (lane: LaneName, rows: AgentRun[]) => rows.map((r) => `${r.id}:${lane}`).join(' ');
     useRowMoves(root, [inLane('queued', queued), inLane('running', working), inLane('you', shown)].join(' | '), 'you');
 
-    if (queued.length + working.length + waiting.length === 0) return null;
+    if (queued.length + working.length + waiting.length + qa.checking.length === 0) return null;
 
     const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
         const step = STEP[event.key];
@@ -177,6 +183,13 @@ export function AgentLanes({ runs, waiting, focusId, serverNow, hold, usualMs, o
                     </button>
                 ) : null}
             </Lane>
+            <QaRow
+                summary={qa}
+                serverNow={serverNow}
+                focusId={focusId}
+                onPick={onPick}
+                className="col-span-2 border-t border-border max-md:order-4 md:col-span-3"
+            />
         </section>
     );
 }

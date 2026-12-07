@@ -212,6 +212,8 @@ export interface RunReply {
   kind: RunReplyKind
   text: string
   images?: RunImageRef[]
+  /** Set when the message comes from the QA reviewer, not from the user (see ./review). */
+  from?: 'reviewer'
 }
 
 export type RunEventKind = 'say' | 'tool' | 'tool_result' | 'user' | 'done' | 'error'
@@ -234,6 +236,27 @@ export interface AgentRunEvent extends RunEventInput {
  */
 export type RunOrigin = 'user' | 'inbox' | 'autorun' | 'steward'
 
+/**
+ * What the QA reviewer — a second model — made of the latest `done` turn of a
+ * task run (see ./review). `pending` hides the run from the user until the
+ * review ends; `returned` sent it back to the agent; `flagged` = it would have
+ * been returned, but the run was already returned `maxReturns` times, so the
+ * critical items stay for the user to see.
+ */
+export interface RunReview {
+  status: 'pending' | 'accepted' | 'returned' | 'flagged' | 'failed'
+  /** How many times this run was sent back so far. */
+  rounds: number
+  model: string | null
+  /** When the latest verdict came; null while the first review is pending. */
+  at: string | null
+  /** When the review in progress started; it also tells one review from the next. */
+  startedAt: string | null
+  critical: string[]
+  notes: string[]
+  error?: string
+}
+
 export interface AgentRunRecord {
   id: string
   kind: RunKind
@@ -248,6 +271,8 @@ export interface AgentRunRecord {
   origin: RunOrigin | null
   /** Why, in the starter's words — the steward's reason for picking the task. */
   originNote: string | null
+  /** The QA reviewer's view of the latest finished turn; null when never reviewed. */
+  review: RunReview | null
   state: AgentRunState
   sessionId: string | null
   cwd: string | null

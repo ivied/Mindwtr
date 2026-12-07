@@ -25,6 +25,7 @@ import {
   type RunKind,
   type RunOrigin,
   type RunResult,
+  type RunReview,
 } from './types'
 
 export const AGENT_RUNS_SCHEMA_SQL = `
@@ -119,6 +120,8 @@ const RUN_COLUMNS_ADDED: Array<[string, string]> = [
   // Who started the run (user / inbox / autorun / steward) and, for the steward, why.
   ['origin', 'TEXT'],
   ['origin_note', 'TEXT'],
+  // The QA reviewer's verdict on the latest finished turn (JSON RunReview); null = never reviewed.
+  ['review', 'TEXT'],
 ]
 
 interface AccessRow {
@@ -146,6 +149,7 @@ interface RunRow {
   task_status?: string | null
   origin?: string | null
   origin_note?: string | null
+  review?: string | null
   state: string
   session_id: string | null
   cwd: string | null
@@ -214,6 +218,11 @@ function parseJson<T>(raw: string | null, fallback: T): T {
   }
 }
 
+/** The `user` event of a reply; the reviewer's messages are marked so nobody takes them for the user's. */
+function userPayload(reply: RunReply, text: string, images: RunImageRef[]): Record<string, unknown> {
+  return { text, reply: reply.kind, ...(images.length ? { images } : {}), ...(reply.from === 'reviewer' ? { from: 'reviewer' } : {}) }
+}
+
 const ORIGINS: ReadonlySet<string> = new Set(['user', 'inbox', 'autorun', 'steward'])
 
 function toRecord(r: RunRow): AgentRunRecord {
@@ -227,6 +236,7 @@ function toRecord(r: RunRow): AgentRunRecord {
     taskStatus: r.task_status ?? null,
     origin: ORIGINS.has(r.origin ?? '') ? (r.origin as RunOrigin) : null,
     originNote: r.origin_note ?? null,
+    review: parseJson<RunReview | null>(r.review ?? null, null),
     state: r.state as AgentRunState,
     sessionId: r.session_id,
     cwd: r.cwd,
@@ -668,7 +678,7 @@ export class AgentRunStore {
     const text = reply.text.trim()
     const images = reply.images ?? []
     if (text || images.length) {
-      this.appendEvents(runId, [{ kind: 'user', payload: { text, reply: reply.kind, ...(images.length ? { images } : {}) } }])
+      this.appendEvents(runId, [{ kind: 'user', payload: userPayload(reply, text, images) }])
     }
 
     if (r.state === 'running') {
@@ -681,6 +691,7 @@ export class AgentRunStore {
       ])
     } else if (r.state === 'queued') {
       const prev = parseJson<RunReply | null>(r.reply, null)
+      // A merged reply is no longer the reviewer's alone, so it loses `from`.
       const merged: RunReply = prev
         ? {
             kind: prev.kind,
@@ -733,6 +744,80 @@ export class AgentRunStore {
       JSON.stringify(confirm),
       runId,
     ])
+  }
+
+  // ── QA review ─────────────────────────────────────────────────────────────
+
+  /**
+   * Write a run's review. With `whilePending` the write happens only if the
+   * review in progress is still the one that started at that time — a newer
+   * turn (and its own review) must not be overwritten by a late verdict.
+   * With `whileDone` the run must also still be `done`. False when nothing was written.
+   */
+  setReview(runId: string, review: RunReview | null, opts: { whilePending?: string; whileDone?: boolean } = {}): boolean {
+    const where = ['id = ?']
+    const args: Array<string | null> = [review ? JSON.stringify(review) : null, this.iso(), runId]
+    if (opts.whileDone) where.push("state = 'done'")
+    if (opts.whilePending !== undefined) {
+      where.push("json_extract(review, '$.status') = 'pending' AND json_extract(review, '$.startedAt') = ?")
+      args.push(opts.whilePending)
+    }
+    return this.db.run(`UPDATE agent_runs SET review = ?, updated_at = ? WHERE ${where.join(' AND ')}`, args).changes > 0
+  }
+
+  /**
+   * The reviewer sends the work back: re-queue the run with its message, in
+   * one statement guarded by "still done, still this review". If the user
+   * accepted, replied or closed the run in the meantime, nothing happens.
+   */
+  returnFromReview(runId: string, review: RunReview, text: string, whilePending: string): boolean {
+    const reply: RunReply = { kind: 'message', text, from: 'reviewer' }
+    let done = false
+    this.db.transaction(() => {
+      const ts = this.iso()
+      const res = this.db.run(
+        `UPDATE agent_runs SET state = 'queued', reply = ?, approved = NULL, review = ?, updated_at = ?
+         WHERE id = ? AND state = 'done'
+           AND json_extract(review, '$.status') = 'pending' AND json_extract(review, '$.startedAt') = ?`,
+        [JSON.stringify(reply), JSON.stringify(review), ts, runId, whilePending]
+      )
+      if (res.changes === 0) return
+      this.appendEvents(runId, [{ kind: 'user', payload: userPayload(reply, text.trim(), []) }])
+      done = true
+    })()
+    return done
+  }
+
+  /**
+   * Reviews cut short by a restart never end by themselves: mark them failed,
+   * so the runs are plainly with the user. Returns how many there were.
+   */
+  failInterruptedReviews(): number {
+    return this.db.run(
+      `UPDATE agent_runs SET review = json_set(review, '$.status', 'failed', '$.error', 'interrupted by a restart', '$.at', ?)
+       WHERE json_extract(review, '$.status') = 'pending'`,
+      [this.iso()]
+    ).changes
+  }
+
+  /**
+   * Reviews that ended since `sinceIso`, closed runs included: runs accepted
+   * by the reviewer, and how many times work was sent back.
+   */
+  reviewsSince(sinceIso: string): { accepted: number; returned: number } {
+    const rows = this.db
+      .query<{ review: string }, [string]>(
+        "SELECT review FROM agent_runs WHERE review IS NOT NULL AND json_extract(review, '$.at') >= ?"
+      )
+      .all(sinceIso)
+    const out = { accepted: 0, returned: 0 }
+    for (const row of rows) {
+      const r = parseJson<RunReview | null>(row.review, null)
+      if (!r) continue
+      if (r.status === 'accepted') out.accepted++
+      out.returned += Math.max(0, Number(r.rounds) || 0)
+    }
+    return out
   }
 
   /** Stop: a running turn is interrupted on its next heartbeat; a queued run parks at once. */

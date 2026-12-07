@@ -18,6 +18,7 @@ import { ChatScope } from './memory/chat-scope'
 import { SessionStore } from './agent-runs/session-routes'
 import { SessionReviewStore } from './agent-runs/session-review-routes'
 import { AgentRunStore } from './agent-runs/store'
+import { REVIEW_DEFAULTS, createRunReviewer, routerReviewCall } from './agent-runs/review'
 import { openDb } from './context-store/db'
 import { OpenAIEmbeddings } from './context-store/embeddings'
 import { createHttpServer } from './http/server'
@@ -79,6 +80,25 @@ const googleSignIn =
     ? { clientId: googleClientId, allowedEmails, verify: createGoogleVerifier({ clientId: googleClientId }) }
     : null
 const MINDWTR_CLOUD_URL = env('MINDWTR_CLOUD_URL', 'http://localhost:8787')
+const mindwtr = new MindwtrClient({ baseUrl: MINDWTR_CLOUD_URL, authToken: MINDWTR_AUTH_TOKEN })
+
+// QA reviewer of finished task runs. Here and not in the worker: the gateway is
+// the process that receives /finish, so every run is reviewed exactly once.
+const LLM_BASE_URL = env('LLM_BASE_URL')
+const LLM_API_KEY = env('LLM_API_KEY')
+const reviewer =
+  env('AGENT_REVIEW') !== '0' && LLM_BASE_URL && LLM_API_KEY
+    ? createRunReviewer({
+        store,
+        mindwtr,
+        call: routerReviewCall({ baseUrl: LLM_BASE_URL, apiKey: LLM_API_KEY }),
+        model: env('AGENT_REVIEW_MODEL') || REVIEW_DEFAULTS.model,
+        maxReturns: Math.floor(number('AGENT_REVIEW_MAX_RETURNS', REVIEW_DEFAULTS.maxReturns)),
+        timeoutMs: REVIEW_DEFAULTS.timeoutMs,
+      })
+    : undefined
+// A review in flight dies with the process that ran it.
+if (reviewer) store.failInterruptedReviews()
 
 /** /health reports the full service; when that is silent, say so instead of hanging. */
 async function workerHealth(): Promise<HealthReport> {
@@ -113,7 +133,8 @@ const server = createHttpServer({
     store,
     sessions,
     sessionReviews,
-    mindwtr: new MindwtrClient({ baseUrl: MINDWTR_CLOUD_URL, authToken: MINDWTR_AUTH_TOKEN }),
+    mindwtr,
+    reviewer,
     dailyBudgetUsd: number('AGENT_RUNS_DAILY_BUDGET_USD', 100),
     dailyQuotaPct: number('AGENT_RUNS_DAILY_QUOTA_PCT', 10),
     publicUrl: env('AI_SERVICE_PUBLIC_URL') || undefined,
@@ -133,6 +154,7 @@ const server = createHttpServer({
 
 const http = server.serve()
 console.log(`🚪 Gateway listening on :${number('HTTP_PORT', 3030)} — agent runs here, the rest → ${WORKER_URL}`)
+console.log(reviewer ? `🔎 Run reviewer: ${env('AGENT_REVIEW_MODEL') || REVIEW_DEFAULTS.model}` : '🔎 Run reviewer: off')
 console.log(
   googleSignIn
     ? `🔐 Web sign-in: Google, ${allowedEmails.length} address(es) allowed`

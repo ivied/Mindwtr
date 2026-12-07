@@ -35,6 +35,39 @@ else the user is signed into.
    be opened by hand: `cd <cwd> && claude --resume <session id>` (the UI copies
    this command).
 
+## The QA reviewer
+
+When a task run finishes as **done**, ai-service (the gateway process) hands
+the result to a second model before the user sees it
+(`apps/ai-service/src/agent-runs/review.ts`). It gets the task, its list,
+project and who started the run, the agent's report, what the user wrote in the
+run, its own earlier remarks, and the tail of the agent's narration and tool
+calls — about 24k characters, no tools. It answers with a verdict:
+
+- **accept** — the run goes to «ждут вас»; the notes (study the user does for
+  themselves, work handed to someone else, an outward action that seems to lack a
+  confirmation, an unclear purpose, small doubts) are one line on the card;
+- **return** — only for critical findings (the result does not do what was
+  asked, a claim the steps do not show, a contradiction with what the user said
+  in the run, unfinished work presented as finished, a gross error). The run is
+  re-queued and the same session gets a message starting with «Проверяющий
+  (другая модель, не пользователь)»; the agent fixes those items and reports
+  again. The message is stored as a `user` event with `from: 'reviewer'` and
+  never approves anything.
+
+A run is returned at most `AGENT_REVIEW_MAX_RETURNS` (2) times; after that the
+critical items are only shown to the user (`flagged`). A failed or unreadable
+review leaves the run with the user as if there were none. While a review is
+pending the run sits in the «QA» row of the Agents view instead of «ждут вас»;
+after 3 minutes the view gives up on it. If the user acts on the run first, the
+review is dropped.
+
+| Variable (ai-service) | Default | Meaning |
+|---|---|---|
+| `AGENT_REVIEW` | on | `0` turns the reviewer off; it is also off without `LLM_BASE_URL` / `LLM_API_KEY` |
+| `AGENT_REVIEW_MODEL` | `cx/gpt-6.2-astra` | the reviewing model, through the LLM router |
+| `AGENT_REVIEW_MAX_RETURNS` | `2` | returns per run before the findings are only shown |
+
 ## Outward actions
 
 The agent has full access, but sending, publishing, deploying and deleting go

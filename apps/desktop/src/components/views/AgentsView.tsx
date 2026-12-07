@@ -15,6 +15,7 @@ import { AgentKnowledge } from '../agent-runs/AgentKnowledge';
 import { AgentLanes } from '../agent-runs/AgentLanes';
 import { AgentRunActions, AgentRunLog, StateChip } from '../agent-runs/AgentRunParts';
 import { RunProvenance } from '../agent-runs/RunProvenance';
+import { RunReview } from '../agent-runs/RunReview';
 import { SessionTails } from '../agent-runs/SessionTails';
 import { StewardBlock } from '../agent-runs/StewardBlock';
 import {
@@ -49,7 +50,7 @@ export function AgentsView() {
 
     const { list, runs, waiting, focus, steps, busy, serverNow } = board;
     const working = runs.filter((r) => r.state === 'running');
-    const queued = runs.filter((r) => laneOfRun(r) === 'queued');
+    const queued = runs.filter((r) => laneOfRun(r, serverNow) === 'queued');
     const position = focus ? waiting.findIndex((r) => r.id === focus.id) : -1;
     const today = list?.today;
     const todayTotal = today ? today.done + today.returned : 0;
@@ -98,6 +99,7 @@ export function AgentsView() {
                 serverNow={serverNow}
                 hold={list?.hold ?? null}
                 usualMs={list?.usualRunMs ?? null}
+                reviewsToday={list?.reviewsToday}
                 onPick={board.pick}
             />
 
@@ -124,6 +126,7 @@ export function AgentsView() {
                             {position >= 0 ? ` · ${waitedLabel(focus, serverNow)}` : ''}
                             </span>
                             <RunProvenance run={focus} />
+                            <RunReview run={focus} serverNow={serverNow} />
                         </div>
 
                         {said ? (
