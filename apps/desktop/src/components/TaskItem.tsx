@@ -67,6 +67,7 @@ interface TaskItemProps {
     showStatusSelect?: boolean;
     showProjectBadgeInActions?: boolean;
     showProjectBadgeInMetadata?: boolean;
+    showProjectCaption?: boolean;
     actionsOverlay?: boolean;
     dragHandle?: ReactNode;
     focusToggle?: {
@@ -104,6 +105,7 @@ export const TaskItem = memo(function TaskItem({
     showStatusSelect = true,
     showProjectBadgeInActions = true,
     showProjectBadgeInMetadata = true,
+    showProjectCaption = false,
     actionsOverlay = false,
     dragHandle,
     focusToggle,
@@ -1423,6 +1425,7 @@ export const TaskItem = memo(function TaskItem({
                                 showStatusSelect={showConfiguredStatusSelect}
                                 showProjectBadgeInActions={showProjectBadgeInActions}
                                 showProjectBadgeInMetadata={showProjectBadgeInMetadata}
+                                showProjectCaption={showProjectCaption}
                                 readOnly={effectiveReadOnly}
                                 compactMetaEnabled={compactMetaEnabled}
                                 dense={isCompact}

@@ -8,7 +8,7 @@ import { MetadataBadge } from '../ui/MetadataBadge';
 import { AttachmentProgressIndicator } from '../AttachmentProgressIndicator';
 import { RichMarkdown } from '../RichMarkdown';
 import { InlineMarkdown } from '../Markdown';
-import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
+import type { CSSProperties, KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import { memo, useEffect, useMemo, useRef } from 'react';
 import { isImageAttachment } from './task-item-attachment-utils';
 import { AttachmentImage } from './AttachmentImage';
@@ -57,6 +57,8 @@ interface TaskItemDisplayProps {
     showStatusSelect?: boolean;
     showProjectBadgeInActions?: boolean;
     showProjectBadgeInMetadata?: boolean;
+    /** The project (or, without one, the area) in a small line above the title, instead of a badge among the metadata. */
+    showProjectCaption?: boolean;
     readOnly: boolean;
     compactMetaEnabled?: boolean;
     dense?: boolean;
@@ -80,6 +82,12 @@ const getUrgencyColor = (task: Task) => {
 
 const formatTimeEstimate = formatTimeEstimateLabel;
 
+const PROJECT_CAPTION_CLASS = 'min-w-0 truncate text-left text-[11px] font-semibold leading-tight tracking-wide text-muted-foreground';
+
+/** The area's colour, pulled towards the text colour so that it reads on both themes; grey without one. */
+const projectCaptionStyle = (color: string | undefined): CSSProperties | undefined =>
+    color ? { color: `color-mix(in srgb, ${color} 72%, hsl(var(--foreground)))` } : undefined;
+
 export const TaskItemDisplay = memo(function TaskItemDisplay({
     task,
     language,
@@ -98,6 +106,7 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
     showStatusSelect = true,
     showProjectBadgeInActions = true,
     showProjectBadgeInMetadata = true,
+    showProjectCaption = false,
     readOnly,
     compactMetaEnabled = true,
     dense = false,
@@ -147,9 +156,19 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
     const dateIssueLabel = getTaskDateCoherenceIssues(task).some((issue) => issue.code === 'start_after_due')
         ? tFallback(t, 'task.dateIssue.startAfterDue', 'Starts after due date')
         : '';
+    const projectCaption = !showProjectCaption
+        ? null
+        : project
+            ? { label: project.title, color: projectColor, projectId: project.id }
+            : area
+                ? { label: area.name, color: area.color, projectId: undefined }
+                : null;
+    // What the caption says is not repeated among the badges.
+    const projectInMetadata = showProjectBadgeInMetadata && !showProjectCaption;
+    const areaInMetadata = !project && !showProjectCaption ? area : undefined;
     const hasMetadata = Boolean(
-        (showProjectBadgeInMetadata && project)
-        || area
+        (projectInMetadata && project)
+        || areaInMetadata
         || projectDeadlineLabel
         || completionLabel
         || task.startTime
@@ -345,13 +364,13 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
     };
     const renderMetadataRow = (className?: string) => (
         <div className={cn("flex flex-wrap items-center text-xs", className)}>
-            {showProjectBadgeInMetadata && renderProjectBadge()}
+            {projectInMetadata && renderProjectBadge()}
             {renderProjectDeadlineMetadataBadge()}
-            {!project && area && (
+            {areaInMetadata && (
                 <MetadataBadge
                     variant="project"
-                    label={area.name}
-                    dotColor={area.color || DEFAULT_AREA_COLOR}
+                    label={areaInMetadata.name}
+                    dotColor={areaInMetadata.color || DEFAULT_AREA_COLOR}
                 />
             )}
             {renderCompletionMetadataBadge()}
@@ -539,6 +558,40 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                         aria-label={t('common.edit')}
                         tabIndex={-1}
                     />
+                    {projectCaption && (
+                        <div
+                            className={cn(
+                                "task-item-display__project-caption flex min-w-0 px-0.5",
+                                actionsOverlay && "pr-20",
+                                (overlayDragHandle || overlayQuickDone) && "pl-12",
+                                isRtl && "justify-end"
+                            )}
+                        >
+                            {projectCaption.projectId && onOpenProject ? (
+                                <button
+                                    type="button"
+                                    onClick={(event) => {
+                                        event.stopPropagation();
+                                        onOpenProject(projectCaption.projectId);
+                                    }}
+                                    className={PROJECT_CAPTION_CLASS + " rounded hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"}
+                                    style={projectCaptionStyle(projectCaption.color)}
+                                    aria-label={`${t('projects.title') || 'Project'}: ${projectCaption.label}`}
+                                    title={projectCaption.label}
+                                >
+                                    {projectCaption.label}
+                                </button>
+                            ) : (
+                                <span
+                                    className={PROJECT_CAPTION_CLASS}
+                                    style={projectCaptionStyle(projectCaption.color)}
+                                    title={projectCaption.label}
+                                >
+                                    {projectCaption.label}
+                                </span>
+                            )}
+                        </div>
+                    )}
                     <button
                         type="button"
                         onClick={handleTitleClick}
