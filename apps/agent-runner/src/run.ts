@@ -8,8 +8,12 @@
  */
 
 import { homedir, hostname } from 'node:os'
+import { indexChats, openChatIndex } from './chat-index'
 import { RunsClient } from './client'
+import { askClaude, reviewApi, reviewDue, reviewSessions, reviewSettings } from './session-review'
+import { readQuota } from './quota'
 import { startRunner, type RunnerConfig } from './runner'
+import { askModel, stewardApi, stewardPass, stewardSettings } from './steward'
 
 const num = (raw: string | undefined, fallback: number): number => {
   const n = Number((raw ?? '').trim() || NaN)
@@ -40,6 +44,69 @@ const cfg: RunnerConfig = {
 }
 
 const runner = startRunner(new RunsClient(baseUrl, token, process.env.AGENT_RUNNER_TOKEN?.trim() ?? ''), cfg)
+
+// The local index of the user's conversations (chat-index.ts): a pass every few minutes. Once a day the
+// conversations of the day before are reviewed from it (session-review.ts).
+if ((process.env.CHAT_INDEX ?? '').trim() !== '0') {
+  const review = reviewSettings()
+  const api = reviewApi(baseUrl, token, process.env.AGENT_RUNNER_TOKEN?.trim() ?? '')
+  let busy = false
+  const pass = async () => {
+    if (busy) return
+    busy = true
+    try {
+      const db = openChatIndex()
+      try {
+        const { added } = await indexChats(db)
+        if (added) console.log(`[agent-runner] chat index: +${added}`)
+        if (review.enabled && reviewDue(db, new Date(), review.hour)) {
+          const done = await reviewSessions(db, api, {
+            days: review.days,
+            max: review.max,
+            ask: askClaude(review.claudeBin, review.model),
+            log: (msg) => console.error(`[agent-runner] session review: ${msg}`),
+          })
+          console.log(`[agent-runner] session review: ${done.reviewed} reviewed, ${done.failed} failed`)
+        }
+      } finally {
+        db.close()
+      }
+    } catch (err) {
+      console.error(`[agent-runner] chat index: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      busy = false
+    }
+  }
+  setTimeout(pass, 30_000)
+  setInterval(pass, Math.max(1, num(process.env.CHAT_INDEX_EVERY_MIN, 5)) * 60_000)
+}
+
+// The steward (steward.ts): restarts runs that died for a mechanical reason, starts runs for tasks an agent
+// can finish on its own and reports what needs the user. Off unless STEWARD=1.
+const steward = stewardSettings()
+if (steward.enabled) {
+  // The runner's own numbers win over what the environment says.
+  steward.concurrency = cfg.concurrency
+  const api = stewardApi(baseUrl, token, process.env.AGENT_RUNNER_TOKEN?.trim() ?? '')
+  let busy = false
+  const pass = async () => {
+    if (busy) return
+    busy = true
+    try {
+      const report = await stewardPass({ api, ask: askModel(steward.claudeBin), readQuota, settings: steward, log: (msg) => console.error(`[agent-runner] steward: ${msg}`) })
+      console.log(
+        `[agent-runner] steward: started ${report.today.started.length}, resumed ${report.today.resumed.length} today; ${report.issues.length} issue(s)`
+      )
+    } catch (err) {
+      console.error(`[agent-runner] steward: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      busy = false
+    }
+  }
+  // After the first claims: a restart should not look like a wave of lost runs it has to repair.
+  setTimeout(pass, 2 * 60_000)
+  setInterval(pass, steward.everyMin * 60_000)
+}
 
 // In-flight turns die with the process; ai-service parks them as "stopped"
 // once the heartbeat goes quiet, and they resume from the UI.

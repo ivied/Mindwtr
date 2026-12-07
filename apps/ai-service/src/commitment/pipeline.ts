@@ -52,7 +52,7 @@ export type DuplicateOfExistingHook = (info: {
    *  layer posts a done-nudge instead of folding evidence in. */
   completion: boolean
 }) => void
-import { l0Filter } from './l0-filter'
+import { l0Filter, l0FilterMail } from './l0-filter'
 import { LlmPublisher, sourceChannelToVerdict } from '../status/llm-publisher'
 import {
   evaluateSourceDeny,
@@ -227,8 +227,14 @@ export class CommitmentPipeline {
     // 30s transcript is negligible. Screen captures still go through L0
     // because OCR text can be huge and full of noise.
     const skipL0ForAudio = capture.sourceChannel === 'audio_capture'
-    if (this.config.useL0 && !skipL0ForAudio) {
-      const l0 = l0Filter(capture.text)
+    // A letter a person wrote is a deliberate message, often in a language
+    // the lexicon does not cover; the mail channel has already dropped the
+    // bulk tabs. Notifications and receipts (automated=true) still go
+    // through L0, with the words official mail uses for a bill or a request.
+    const isMail = capture.sourceChannel === 'email'
+    const skipL0ForMail = isMail && capture.sourceMeta?.automated !== true
+    if (this.config.useL0 && !skipL0ForAudio && !skipL0ForMail) {
+      const l0 = isMail ? l0FilterMail(capture.text) : l0Filter(capture.text)
       if (!l0.pass) {
         this.log(`[commitment] L0 skip (${capture.id}): ${l0.reasons.join(',')}`)
         return { kind: 'l0-skip', reasons: l0.reasons }

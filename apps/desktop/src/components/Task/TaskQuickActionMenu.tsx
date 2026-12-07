@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { BookOpen, Calendar, CalendarClock, ChevronRight, Copy, FolderPlus, MapPin, Tag, Trash2 } from 'lucide-react';
+import { BookOpen, Bot, Calendar, CalendarClock, Check, ChevronRight, Copy, FolderPlus, MapPin, Tag, Trash2 } from 'lucide-react';
 import {
     getAdvancedReviewDate,
     hasTimeComponent,
@@ -17,6 +17,7 @@ import {
 import { reportError } from '../../lib/report-error';
 import { cn } from '../../lib/utils';
 import { FocusStarIcon } from '../FocusStarIcon';
+import { MARK_LABEL, canHandOver, openAgentRun, useTaskAgent } from '../agent-runs/task-agent';
 import { Button } from '../ui/Button';
 import { AreaSelector } from '../ui/AreaSelector';
 import { normalizeDateInputValue } from './task-item-helpers';
@@ -52,9 +53,13 @@ interface TaskQuickActionMenuProps {
     onPromoteToProject?: () => void;
     onDelete: () => void;
     onStatusChange: (status: TaskStatus) => void;
+    /** Phone: the row has no status control, so the menu offers the status moves itself. */
+    showStatusActions?: boolean;
     onCreateArea: (name: string) => Promise<string | null>;
     onUpdateTask: (updates: Partial<Task>) => Promise<StoreActionResult>;
 }
+
+const QUICK_STATUS_ACTIONS: TaskStatus[] = ['done', 'next', 'waiting', 'someday'];
 
 const clamp = (value: number, min: number, max: number) => {
     if (max <= min) return min;
@@ -95,9 +100,13 @@ export function TaskQuickActionMenu({
     onPromoteToProject,
     onDelete,
     onStatusChange,
+    showStatusActions = false,
     onCreateArea,
     onUpdateTask,
 }: TaskQuickActionMenuProps) {
+    const agent = useTaskAgent(task.id);
+    const agentMark = agent.mark;
+    const offersAgent = agent.available && (agentMark !== null || (!readOnly && canHandOver(task.status)));
     const menuRef = useRef<HTMLDivElement | null>(null);
     const panelRef = useRef<HTMLDivElement | null>(null);
     const initialLayoutScrollSettledRef = useRef(false);
@@ -494,6 +503,33 @@ export function TaskQuickActionMenu({
                     style={{ top: menuPosition.top, left: menuPosition.left }}
                     onContextMenu={(event) => event.preventDefault()}
                 >
+                {!readOnly && showStatusActions && (
+                    <>
+                        <div className="flex flex-wrap gap-1.5 px-2 py-2" data-task-quick-status>
+                            {QUICK_STATUS_ACTIONS.filter((status) => status !== task.status).map((status) => (
+                                <button
+                                    key={status}
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                        onStatusChange(status);
+                                        onClose();
+                                    }}
+                                    className={cn(
+                                        'inline-flex h-9 items-center gap-1 rounded-full border px-3 text-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
+                                        status === 'done'
+                                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                            : 'border-border text-foreground hover:bg-muted',
+                                    )}
+                                >
+                                    {status === 'done' ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : null}
+                                    {t(`status.${status}`)}
+                                </button>
+                            ))}
+                        </div>
+                        <div className="my-1 h-px bg-border/70" role="separator" />
+                    </>
+                )}
                 {!readOnly && focusAction && renderMenuAction({
                     icon: (
                         <FocusStarIcon
@@ -513,7 +549,16 @@ export function TaskQuickActionMenu({
                         onClose();
                     },
                 })}
-                {!readOnly && focusAction ? <div className="my-1 h-px bg-border/70" role="separator" /> : null}
+                {offersAgent && renderMenuAction({
+                    icon: <Bot className="h-4 w-4" />,
+                    label: agentMark ? `Агент: ${MARK_LABEL[agentMark.lane]} — открыть` : 'Поручить агенту',
+                    onClick: () => {
+                        if (agentMark) openAgentRun(agentMark.runId);
+                        else void agent.handOver();
+                        onClose();
+                    },
+                })}
+                {(!readOnly && focusAction) || offersAgent ? <div className="my-1 h-px bg-border/70" role="separator" /> : null}
                 {!readOnly && renderMenuAction({
                     ref: startButtonRef,
                     icon: <Calendar className="h-4 w-4" />,

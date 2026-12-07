@@ -320,6 +320,19 @@ Apply:
    someone else (the author promised something to the user), not when the
    author is asking the user to do something.
 
+EMAIL (app="Gmail" in the Capture context block): the same identity fields
+apply, plus subject, to / cc and the mailbox it arrived in (account).
+- The text starts with "Subject: …"; the quoted earlier letters of the thread
+  are already removed, so judge only what this letter itself says.
+- automated=true → a notification, receipt or mailing-list message, not a
+  person writing. Actionable only when it demands something concrete of the
+  user: a bill or debt to pay, a form or document to send by a date, a
+  security alert about their own account, a booking to confirm. Digests,
+  shipping updates, product news, "your statement is ready" and one-time
+  codes are ambient.
+- The user in cc only (mentionsSelf=false, isDm=false) is being kept informed,
+  not asked — skip unless the letter names them for an action.
+
 Title format (when actionable): short imperative GTD next action.
 - Good: "Pay Acme invoice", "Reply to Alice re Q4 plan", "Send weekly report"
 - Bad: "Invoice from Acme is due", "Got message from Alice"

@@ -10,30 +10,63 @@ import { STATE_LABEL, accessKindLabel, changeRows, queuedLine, scopeLabel, type 
 import { cn } from '../../lib/utils';
 import { MAX_REPLY_IMAGES, imageFiles, prepareImage, type PickedImage } from './images';
 
-export const TONE: Record<AgentRunState, { text: string; bg: string; dot: string; border: string }> = {
-    queued: { text: 'text-muted-foreground', bg: 'bg-muted', dot: 'bg-muted-foreground', border: 'border-border' },
-    running: { text: 'text-primary', bg: 'bg-primary/10', dot: 'bg-primary', border: 'border-primary/40' },
+export const TONE: Record<AgentRunState, { text: string; bg: string; dot: string; border: string; ring: string }> = {
+    queued: {
+        text: 'text-muted-foreground',
+        bg: 'bg-muted',
+        dot: 'bg-muted-foreground',
+        border: 'border-border',
+        ring: 'border-muted-foreground ring-muted-foreground',
+    },
+    running: {
+        text: 'text-primary',
+        bg: 'bg-primary/10',
+        dot: 'bg-primary',
+        border: 'border-primary/40',
+        ring: 'border-primary ring-primary',
+    },
     question: {
         text: 'text-amber-700 dark:text-amber-300',
         bg: 'bg-amber-500/10',
         dot: 'bg-amber-500',
         border: 'border-amber-500/50',
+        ring: 'border-amber-500 ring-amber-500',
     },
     confirm: {
         text: 'text-violet-700 dark:text-violet-300',
         bg: 'bg-violet-500/10',
         dot: 'bg-violet-500',
         border: 'border-violet-500/50',
+        ring: 'border-violet-500 ring-violet-500',
     },
     done: {
         text: 'text-emerald-700 dark:text-emerald-300',
         bg: 'bg-emerald-500/10',
         dot: 'bg-emerald-500',
         border: 'border-emerald-500/40',
+        ring: 'border-emerald-500 ring-emerald-500',
     },
-    stopped: { text: 'text-red-700 dark:text-red-300', bg: 'bg-red-500/10', dot: 'bg-red-500', border: 'border-red-500/40' },
-    error: { text: 'text-red-700 dark:text-red-300', bg: 'bg-red-500/10', dot: 'bg-red-500', border: 'border-red-500/40' },
-    closed: { text: 'text-muted-foreground', bg: 'bg-muted', dot: 'bg-muted-foreground', border: 'border-border' },
+    stopped: {
+        text: 'text-red-700 dark:text-red-300',
+        bg: 'bg-red-500/10',
+        dot: 'bg-red-500',
+        border: 'border-red-500/40',
+        ring: 'border-red-500 ring-red-500',
+    },
+    error: {
+        text: 'text-red-700 dark:text-red-300',
+        bg: 'bg-red-500/10',
+        dot: 'bg-red-500',
+        border: 'border-red-500/40',
+        ring: 'border-red-500 ring-red-500',
+    },
+    closed: {
+        text: 'text-muted-foreground',
+        bg: 'bg-muted',
+        dot: 'bg-muted-foreground',
+        border: 'border-border',
+        ring: 'border-muted-foreground ring-muted-foreground',
+    },
 };
 
 export function StateChip({ state }: { state: AgentRunState }) {
@@ -279,6 +312,10 @@ const primaryBtn =
     'inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50';
 const plainBtn =
     'inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-muted disabled:opacity-50';
+const primaryBtnLarge =
+    'inline-flex min-h-[48px] items-center gap-2 rounded-lg bg-primary px-5 py-2 text-left text-base font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50';
+const plainBtnLarge =
+    'inline-flex min-h-[48px] items-center gap-2 rounded-lg border border-border px-5 py-2 text-left text-base font-semibold hover:bg-muted disabled:opacity-50';
 
 /** Password field for a key: the value goes straight to the server, never into the run's log. */
 function SecretForm({ name, disabled, onSubmit }: { name: string; disabled: boolean; onSubmit: (value: string) => void }) {
@@ -358,22 +395,35 @@ export function AgentRunActions({
     onSecret,
     onSignInUrl,
     hold = null,
-}: { run: AgentRun; busy: boolean; hold?: HoldReason | null } & RunActionHandlers) {
+    large = false,
+}: {
+    run: AgentRun;
+    busy: boolean;
+    hold?: HoldReason | null;
+    /** The Agents view shows one decision at a time: bigger type and buttons, no side stripe. */
+    large?: boolean;
+} & RunActionHandlers) {
     // Lessons the user unticked on the result card; a new run starts with all of them kept.
     const [dropped, setDropped] = useState<ReadonlySet<number>>(new Set());
     useEffect(() => setDropped(new Set()), [run.id]);
     const lessons = run.result?.lessons ?? [];
     const kept = lessons.map((_, i) => i).filter((i) => !dropped.has(i));
     const tone = TONE[run.state];
-    const frame = cn('flex flex-col gap-2.5 border-l-[3px] px-4 py-3', tone.border);
+    const frame = large ? 'flex flex-col gap-4' : cn('flex flex-col gap-2.5 border-l-[3px] px-4 py-3', tone.border);
     const heading = cn('text-[11px] font-semibold uppercase tracking-wider', tone.text);
+    const lead = large
+        ? 'whitespace-pre-wrap break-words text-xl font-medium leading-snug sm:text-2xl'
+        : 'text-base font-semibold leading-snug';
+    const summary = large ? 'whitespace-pre-wrap break-words text-lg leading-relaxed' : 'whitespace-pre-wrap text-sm';
+    const primary = large ? primaryBtnLarge : primaryBtn;
+    const plain = large ? plainBtnLarge : plainBtn;
 
     if (run.state === 'question' && run.pending?.kind === 'secret') {
         const p = run.pending;
         return (
             <div className={frame}>
                 <div className={heading}>Нужен ключ</div>
-                <p className="text-base font-semibold leading-snug">{p.label}</p>
+                <p className={lead}>{p.label}</p>
                 {p.hint ? <p className="whitespace-pre-wrap text-sm text-muted-foreground">{p.hint}</p> : null}
                 {p.url ? (
                     <a href={p.url} target="_blank" rel="noreferrer" className="break-all text-sm text-primary underline">
@@ -400,10 +450,10 @@ export function AgentRunActions({
         return (
             <div className={frame}>
                 <div className={heading}>Нужен вход</div>
-                <p className="text-base font-semibold leading-snug">{p.label}</p>
+                <p className={lead}>{p.label}</p>
                 {p.hint ? <p className="whitespace-pre-wrap text-sm text-muted-foreground">{p.hint}</p> : null}
                 <div>
-                    <a href={p.url} target="_blank" rel="noreferrer" className={primaryBtn}>
+                    <a href={p.url} target="_blank" rel="noreferrer" className={primary}>
                         <KeyRound className="h-3.5 w-3.5" />
                         Войти в {p.label}
                     </a>
@@ -442,7 +492,7 @@ export function AgentRunActions({
                         Доступ к «{p.service}» подключает отдельный агент. Задача продолжится, когда он закончит.
                     </p>
                     <div>
-                        <button type="button" disabled={busy} className={plainBtn} onClick={() => onAccess('deny')}>
+                        <button type="button" disabled={busy} className={plain} onClick={() => onAccess('deny')}>
                             Не ждать, продолжить без доступа
                         </button>
                     </div>
@@ -452,21 +502,21 @@ export function AgentRunActions({
         return (
             <div className={frame}>
                 <div className={heading}>Агент просит доступ</div>
-                <p className="text-base font-semibold leading-snug">
+                <p className={lead}>
                     {p.service} · {scopeLabel(p.scope)}
                 </p>
                 {p.purpose ? <p className="text-sm text-muted-foreground">{p.purpose}</p> : null}
                 <div className="flex flex-wrap gap-2">
-                    <button type="button" disabled={busy} className={primaryBtn} onClick={() => onAccess('grant', p.scope)}>
+                    <button type="button" disabled={busy} className={primary} onClick={() => onAccess('grant', p.scope)}>
                         <KeyRound className="h-4 w-4" />
                         Подключить ({scopeLabel(p.scope)})
                     </button>
                     {p.scope === 'write' ? (
-                        <button type="button" disabled={busy} className={plainBtn} onClick={() => onAccess('grant', 'read')}>
+                        <button type="button" disabled={busy} className={plain} onClick={() => onAccess('grant', 'read')}>
                             Только чтение
                         </button>
                     ) : null}
-                    <button type="button" disabled={busy} className={plainBtn} onClick={() => onAccess('deny')}>
+                    <button type="button" disabled={busy} className={plain} onClick={() => onAccess('deny')}>
                         <X className="h-4 w-4" />
                         Не давать
                     </button>
@@ -483,7 +533,7 @@ export function AgentRunActions({
         return (
             <div className={frame}>
                 <div className={heading}>{a ? 'Доступ подключён' : 'Доступ не подключён'}</div>
-                <p className="whitespace-pre-wrap text-sm">{run.result?.summary ?? 'Агент завершил работу.'}</p>
+                <p className={summary}>{run.result?.summary ?? 'Агент завершил работу.'}</p>
                 {a ? (
                     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
                         <dt className="text-muted-foreground">Доступ</dt>
@@ -514,7 +564,7 @@ export function AgentRunActions({
                     </ul>
                 ) : null}
                 <div className="flex flex-wrap gap-2">
-                    <button type="button" disabled={busy} className={primaryBtn} onClick={() => onAccept(false)}>
+                    <button type="button" disabled={busy} className={primary} onClick={() => onAccept(false)}>
                         <Check className="h-4 w-4" />
                         Понятно
                     </button>
@@ -533,11 +583,11 @@ export function AgentRunActions({
         return (
             <div className={frame}>
                 <div className={heading}>Агент остановился и спрашивает</div>
-                <p className="text-base font-semibold leading-snug">{run.pending.question}</p>
+                <p className={lead}>{run.pending.question}</p>
                 {run.pending.options.length > 0 ? (
                     <div className="flex flex-wrap gap-2">
                         {run.pending.options.map((o) => (
-                            <button key={o} type="button" disabled={busy} className={plainBtn} onClick={() => onReply('answer', o)}>
+                            <button key={o} type="button" disabled={busy} className={plain} onClick={() => onReply('answer', o)}>
                                 {o}
                             </button>
                         ))}
@@ -557,17 +607,17 @@ export function AgentRunActions({
         return (
             <div className={frame}>
                 <div className={heading}>Нужно подтверждение</div>
-                <p className="text-base font-semibold leading-snug">{run.pending.action}</p>
+                <p className={lead}>{run.pending.action}</p>
                 {run.pending.target ? <div className="text-xs text-muted-foreground">Куда: {run.pending.target}</div> : null}
                 <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted px-3 py-2 font-sans text-sm">
                     {run.pending.draft}
                 </pre>
                 <div className="flex flex-wrap gap-2">
-                    <button type="button" disabled={busy} className={primaryBtn} onClick={() => onReply('approve')}>
+                    <button type="button" disabled={busy} className={primary} onClick={() => onReply('approve')}>
                         <Check className="h-4 w-4" />
                         Подтвердить
                     </button>
-                    <button type="button" disabled={busy} className={plainBtn} onClick={() => onReply('reject')}>
+                    <button type="button" disabled={busy} className={plain} onClick={() => onReply('reject')}>
                         <X className="h-4 w-4" />
                         Не делать
                     </button>
@@ -587,7 +637,7 @@ export function AgentRunActions({
         return (
             <div className={frame}>
                 <div className={heading}>Результат</div>
-                <p className="whitespace-pre-wrap text-sm">{run.result?.summary ?? 'Агент завершил работу.'}</p>
+                <p className={summary}>{run.result?.summary ?? 'Агент завершил работу.'}</p>
                 {run.result && run.result.evidence.length > 0 ? (
                     <ul className="list-disc space-y-0.5 pl-5 text-sm text-muted-foreground">
                         {run.result.evidence.map((e, i) => (
@@ -640,11 +690,11 @@ export function AgentRunActions({
                     </fieldset>
                 ) : null}
                 <div className="flex flex-wrap gap-2">
-                    <button type="button" disabled={busy} className={primaryBtn} onClick={() => onAccept(true, kept)}>
+                    <button type="button" disabled={busy} className={primary} onClick={() => onAccept(true, kept)}>
                         <Check className="h-4 w-4" />
                         {rows.length > 0 ? 'Принять и применить' : 'Принять'}
                     </button>
-                    <button type="button" disabled={busy} className={plainBtn} onClick={() => onAccept(false, kept)}>
+                    <button type="button" disabled={busy} className={plain} onClick={() => onAccept(false, kept)}>
                         Закрыть без изменений
                     </button>
                 </div>
@@ -668,7 +718,7 @@ export function AgentRunActions({
                     onSubmit={(t, imgs) => onReply('message', t, imgs)}
                 />
                 <div>
-                    <button type="button" disabled={busy} className={plainBtn} onClick={onStop}>
+                    <button type="button" disabled={busy} className={plain} onClick={onStop}>
                         <Square className="h-3.5 w-3.5" />
                         Остановить
                     </button>
@@ -683,11 +733,11 @@ export function AgentRunActions({
                 <div className={heading}>{run.state === 'error' ? 'Прогон завершился ошибкой' : 'Прогон остановлен'}</div>
                 {run.error && run.error !== 'runner lost' ? <p className="text-sm text-muted-foreground">{run.error}</p> : null}
                 <div className="flex flex-wrap gap-2">
-                    <button type="button" disabled={busy} className={primaryBtn} onClick={() => onReply('resume')}>
+                    <button type="button" disabled={busy} className={primary} onClick={() => onReply('resume')}>
                         <Play className="h-3.5 w-3.5" />
                         Продолжить
                     </button>
-                    <button type="button" disabled={busy} className={plainBtn} onClick={() => onAccept(false)}>
+                    <button type="button" disabled={busy} className={plain} onClick={() => onAccept(false)}>
                         Закрыть прогон
                     </button>
                 </div>
@@ -710,7 +760,7 @@ export function AgentRunActions({
                 {queuedLine(run, hold)}.
             </p>
             <div>
-                <button type="button" disabled={busy} className={plainBtn} onClick={onStop}>
+                <button type="button" disabled={busy} className={plain} onClick={onStop}>
                     <Square className="h-3.5 w-3.5" />
                     Убрать из очереди
                 </button>

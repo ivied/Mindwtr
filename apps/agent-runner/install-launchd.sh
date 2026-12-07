@@ -64,7 +64,19 @@ optional_env() {
   return 0
 }
 
+# The steward's settings (src/steward.ts) are read from the environment first and
+# then from the env file, so switching it on is a line in docker/.env and a rerun.
+steward_env() {
+  local name="$1" value="${!1:-}"
+  [[ -n "$value" ]] || value="$(get_env "$name")"
+  [[ -n "$value" ]] && printf '    <key>%s</key><string>%s</string>\n' "$name" "$(xml_escape "$value")"
+  return 0
+}
+
 mkdir -p "$LOG_DIR" "$HOME/Library/LaunchAgents"
+
+# ProcessType=Interactive: without it a headless reload lets RunningBoard
+# throttle the SDK's child processes into apparent hangs.
 
 cat > "$PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -88,7 +100,8 @@ cat > "$PLIST" <<PLIST
     <key>MINDWTR_AUTH_TOKEN</key><string>$(xml_escape "$CLOUD_TOKEN")</string>
     <key>HOME</key><string>$HOME</string>
     <key>PATH</key><string>$RUN_PATH</string>
-$(optional_env AGENT_RUNNER_MODEL)$(optional_env AGENT_RUNNER_CONCURRENCY)$(optional_env AGENT_RUNNER_MAX_BUDGET_USD)$(optional_env AGENT_RUNNER_CWD)$(optional_env AGENT_RUNNER_NAME)$(optional_env AGENT_RUNNER_CHROME)  </dict>
+$(optional_env AGENT_RUNNER_MODEL)$(optional_env AGENT_RUNNER_CONCURRENCY)$(optional_env AGENT_RUNNER_MAX_BUDGET_USD)$(optional_env AGENT_RUNNER_CWD)$(optional_env AGENT_RUNNER_NAME)$(optional_env AGENT_RUNNER_CHROME)$(steward_env STEWARD)$(steward_env STEWARD_EVERY_MIN)$(steward_env STEWARD_MAX_RUNS_PER_DAY)$(steward_env STEWARD_MODEL)$(steward_env STEWARD_MODEL_FALLBACK)$(steward_env STEWARD_SILENCE_HOURS)  </dict>
+  <key>ProcessType</key><string>Interactive</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>15</integer>

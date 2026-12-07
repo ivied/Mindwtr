@@ -41,6 +41,8 @@ export interface IngestLiveInput {
   body: string
   meta?: Record<string, unknown>
   capturePath?: string
+  /** Store and index the event, but do not look for entities and facts in it. */
+  skipExtraction?: boolean
 }
 
 export interface IngestLiveResult {
@@ -79,7 +81,7 @@ export class IngestService {
       return { inserted: false, duplicate: true, extraction: null, factIdsInserted: [] }
     }
 
-    if (!this.opts.extractor) {
+    if (!this.opts.extractor || input.skipExtraction) {
       return { inserted: true, duplicate: false, extraction: null, factIdsInserted: [] }
     }
 

@@ -353,6 +353,12 @@ export class MemoryStore {
     return rows.map(rowToFact)
   }
 
+  /** Facts still in force. A count, not the rows: the dashboard only shows the number. */
+  countActiveFacts(): number {
+    const r = this.db.query<{ n: number }, []>('SELECT COUNT(*) AS n FROM facts WHERE valid_to IS NULL').get()
+    return r?.n ?? 0
+  }
+
   countFacts(): number {
     const r = this.db.query<{ n: number }, []>('SELECT COUNT(*) AS n FROM facts').get()
     return r?.n ?? 0

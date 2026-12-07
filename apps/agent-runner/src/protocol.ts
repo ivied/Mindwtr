@@ -92,6 +92,8 @@ export interface RunReply {
   kind: 'answer' | 'approve' | 'reject' | 'message' | 'resume'
   text: string
   images?: RunImageRef[]
+  /** The message comes from the QA reviewer (another model), not from the user. */
+  from?: 'reviewer'
 }
 
 export type RunEventKind = 'say' | 'tool' | 'tool_result' | 'user' | 'done' | 'error'
@@ -107,6 +109,8 @@ export interface RunRecord {
   taskId: string
   taskTitle: string
   taskDescription: string
+  /** The task's list when the run was queued (inbox, next, waiting…); absent or null = inbox. */
+  taskStatus?: string | null
   state: string
   sessionId: string | null
   cwd: string | null

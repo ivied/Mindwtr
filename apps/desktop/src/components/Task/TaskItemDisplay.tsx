@@ -8,11 +8,12 @@ import { MetadataBadge } from '../ui/MetadataBadge';
 import { AttachmentProgressIndicator } from '../AttachmentProgressIndicator';
 import { RichMarkdown } from '../RichMarkdown';
 import { InlineMarkdown } from '../Markdown';
-import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
+import type { CSSProperties, KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import { memo, useEffect, useMemo, useRef } from 'react';
 import { isImageAttachment } from './task-item-attachment-utils';
 import { AttachmentImage } from './AttachmentImage';
 import { FocusStarIcon } from '../FocusStarIcon';
+import { TaskAgentControl } from '../agent-runs/TaskAgentControl';
 
 interface TaskItemDisplayActions {
     onToggleSelect?: (options?: RangeSelectionOptions) => void;
@@ -56,6 +57,8 @@ interface TaskItemDisplayProps {
     showStatusSelect?: boolean;
     showProjectBadgeInActions?: boolean;
     showProjectBadgeInMetadata?: boolean;
+    /** The project (or, without one, the area) in a small line above the title, instead of a badge among the metadata. */
+    showProjectCaption?: boolean;
     readOnly: boolean;
     compactMetaEnabled?: boolean;
     dense?: boolean;
@@ -79,6 +82,12 @@ const getUrgencyColor = (task: Task) => {
 
 const formatTimeEstimate = formatTimeEstimateLabel;
 
+const PROJECT_CAPTION_CLASS = 'min-w-0 truncate text-left text-[11px] font-semibold leading-tight tracking-wide text-muted-foreground';
+
+/** The area's colour, pulled towards the text colour so that it reads on both themes; grey without one. */
+const projectCaptionStyle = (color: string | undefined): CSSProperties | undefined =>
+    color ? { color: `color-mix(in srgb, ${color} 72%, hsl(var(--foreground)))` } : undefined;
+
 export const TaskItemDisplay = memo(function TaskItemDisplay({
     task,
     language,
@@ -97,6 +106,7 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
     showStatusSelect = true,
     showProjectBadgeInActions = true,
     showProjectBadgeInMetadata = true,
+    showProjectCaption = false,
     readOnly,
     compactMetaEnabled = true,
     dense = false,
@@ -146,9 +156,19 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
     const dateIssueLabel = getTaskDateCoherenceIssues(task).some((issue) => issue.code === 'start_after_due')
         ? tFallback(t, 'task.dateIssue.startAfterDue', 'Starts after due date')
         : '';
+    const projectCaption = !showProjectCaption
+        ? null
+        : project
+            ? { label: project.title, color: projectColor, projectId: project.id }
+            : area
+                ? { label: area.name, color: area.color, projectId: undefined }
+                : null;
+    // What the caption says is not repeated among the badges.
+    const projectInMetadata = showProjectBadgeInMetadata && !showProjectCaption;
+    const areaInMetadata = !project && !showProjectCaption ? area : undefined;
     const hasMetadata = Boolean(
-        (showProjectBadgeInMetadata && project)
-        || area
+        (projectInMetadata && project)
+        || areaInMetadata
         || projectDeadlineLabel
         || completionLabel
         || task.startTime
@@ -344,13 +364,13 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
     };
     const renderMetadataRow = (className?: string) => (
         <div className={cn("flex flex-wrap items-center text-xs", className)}>
-            {showProjectBadgeInMetadata && renderProjectBadge()}
+            {projectInMetadata && renderProjectBadge()}
             {renderProjectDeadlineMetadataBadge()}
-            {!project && area && (
+            {areaInMetadata && (
                 <MetadataBadge
                     variant="project"
-                    label={area.name}
-                    dotColor={area.color || DEFAULT_AREA_COLOR}
+                    label={areaInMetadata.name}
+                    dotColor={areaInMetadata.color || DEFAULT_AREA_COLOR}
                 />
             )}
             {renderCompletionMetadataBadge()}
@@ -486,7 +506,7 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
             aria-label={t('status.done')}
             className={cn(
                 "text-emerald-400 hover:text-emerald-300 p-1 rounded hover:bg-emerald-500/20",
-                isInboxItem && "opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity",
+                isInboxItem && "opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity max-md:hidden",
             )}
         >
             <Check className="w-4 h-4" />
@@ -516,7 +536,8 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                     <div
                         className={cn(
                             "flex items-center gap-1 mt-1 shrink-0",
-                            actionsOverlay && dragHandle && "-ml-2"
+                            actionsOverlay && dragHandle && "-ml-2",
+                            isInboxItem && !dragHandle && "max-md:hidden"
                         )}
                     >
                         {dragHandle}
@@ -537,6 +558,40 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                         aria-label={t('common.edit')}
                         tabIndex={-1}
                     />
+                    {projectCaption && (
+                        <div
+                            className={cn(
+                                "task-item-display__project-caption flex min-w-0 px-0.5",
+                                actionsOverlay && "pr-20",
+                                (overlayDragHandle || overlayQuickDone) && "pl-12",
+                                isRtl && "justify-end"
+                            )}
+                        >
+                            {projectCaption.projectId && onOpenProject ? (
+                                <button
+                                    type="button"
+                                    onClick={(event) => {
+                                        event.stopPropagation();
+                                        onOpenProject(projectCaption.projectId);
+                                    }}
+                                    className={PROJECT_CAPTION_CLASS + " rounded hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"}
+                                    style={projectCaptionStyle(projectCaption.color)}
+                                    aria-label={`${t('projects.title') || 'Project'}: ${projectCaption.label}`}
+                                    title={projectCaption.label}
+                                >
+                                    {projectCaption.label}
+                                </button>
+                            ) : (
+                                <span
+                                    className={PROJECT_CAPTION_CLASS}
+                                    style={projectCaptionStyle(projectCaption.color)}
+                                    title={projectCaption.label}
+                                >
+                                    {projectCaption.label}
+                                </span>
+                            )}
+                        </div>
+                    )}
                     <button
                         type="button"
                         onClick={handleTitleClick}
@@ -728,7 +783,7 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                     onClick={(e) => e.stopPropagation()}
                 >
                     {showActionTags && (
-                        <div className="flex items-center gap-1 max-w-[240px] overflow-hidden">
+                        <div className="flex items-center gap-1 max-w-[240px] overflow-hidden max-md:hidden">
                             {task.tags.slice(0, 2).map((tag) => (
                                 <MetadataBadge
                                     key={tag}
@@ -749,6 +804,7 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                             {renderProjectBadge()}
                         </div>
                     )}
+                    <TaskAgentControl taskId={task.id} status={task.status} readOnly={readOnly} />
                     {focusToggle && (
                         <button
                             type="button"
@@ -762,6 +818,8 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                             className={cn(
                                 "p-1.5 rounded-full transition-colors",
                                 !focusToggle.alwaysVisible && "opacity-0 group-hover:opacity-100 focus:opacity-100",
+                                // No hover on a phone: a focused task keeps its star, the rest use the menu.
+                                focusToggle.isFocused || focusToggle.alwaysVisible ? "max-md:opacity-100" : "max-md:hidden",
                                 focusToggle.isFocused
                                     ? "text-yellow-500 hover:bg-yellow-100 dark:hover:bg-yellow-900/30"
                                     : focusToggle.canToggle
@@ -781,7 +839,7 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                             aria-expanded={quickActionsOpen}
                             aria-label={moreOptionsLabel}
                             title={moreOptionsLabel}
-                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-muted-foreground hover:text-foreground p-1 rounded hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-muted-foreground hover:text-foreground p-1 rounded hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 max-md:opacity-100 max-md:-my-1.5 max-md:-mr-2 max-md:p-3"
                         >
                             <MoreHorizontal className="w-4 h-4" />
                         </button>
@@ -793,7 +851,7 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                                 onClick={onDuplicate}
                                 aria-label={t('taskEdit.duplicateTask')}
                                 title={t('taskEdit.duplicateTask')}
-                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-muted-foreground hover:text-foreground p-1 rounded hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-muted-foreground hover:text-foreground p-1 rounded hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 max-md:opacity-100 max-md:p-2"
                             >
                                 <Copy className="w-4 h-4" />
                             </button>
@@ -802,14 +860,14 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                                 onClick={() => onStatusChange('next')}
                                 aria-label={t('waiting.moveToNext')}
                                 title={t('waiting.moveToNext')}
-                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-muted-foreground hover:text-foreground p-1 rounded hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-muted-foreground hover:text-foreground p-1 rounded hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 max-md:opacity-100 max-md:p-2"
                             >
                                 <RotateCcw className="w-4 h-4" />
                             </button>
                             <button
                                 onClick={onDelete}
                                 aria-label={t('task.aria.delete')}
-                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-muted-foreground hover:text-muted-foreground/70 p-1 rounded hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-muted-foreground hover:text-muted-foreground/70 p-1 rounded hover:bg-muted/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 max-md:opacity-100 max-md:p-2"
                             >
                                 <Trash2 className="w-4 h-4" />
                             </button>
@@ -827,7 +885,7 @@ export const TaskItemDisplay = memo(function TaskItemDisplay({
                                     }
                                     onStatusChange(nextStatus);
                                 }}
-                                    className="text-[11px] font-medium px-2.5 py-0.5 rounded-full cursor-pointer appearance-none bg-primary/10 text-blue-700 border-none hover:bg-primary/15 focus:outline-none focus:ring-2 focus:ring-primary/40 dark:text-primary"
+                                    className="text-[11px] font-medium px-2.5 py-0.5 rounded-full cursor-pointer appearance-none bg-primary/10 text-blue-700 border-none hover:bg-primary/15 focus:outline-none focus:ring-2 focus:ring-primary/40 dark:text-primary max-md:hidden"
                                 >
                                     <option value="inbox">{t('status.inbox')}</option>
                                     <option value="next">{t('status.next')}</option>

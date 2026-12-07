@@ -166,6 +166,7 @@ function AgendaTaskList({
     getProjectDeadlineLabel,
     showListDetails,
     highlightTaskId,
+    showProjectCaption = true,
 }: {
     tasks: Task[];
     buildFocusToggle: (task: Task) => {
@@ -179,6 +180,8 @@ function AgendaTaskList({
     getProjectDeadlineLabel?: (taskId: string) => string | undefined;
     showListDetails: boolean;
     highlightTaskId: string | null;
+    /** Off where the heading above the list already names the project. */
+    showProjectCaption?: boolean;
 }) {
     const [containerElement, setContainerElement] = useState<HTMLDivElement | null>(null);
     const [scrollMargin, setScrollMargin] = useState(0);
@@ -227,6 +230,7 @@ function AgendaTaskList({
                         taskId={task.id}
                         buildFocusToggle={buildFocusToggle}
                         showProjectBadgeInActions={false}
+                        showProjectCaption={showProjectCaption}
                         compactMetaEnabled={showListDetails}
                         enableDoubleClickEdit
                         projectDeadlineLabel={getProjectDeadlineLabel?.(task.id)}
@@ -265,6 +269,7 @@ function AgendaTaskList({
                             taskId={task.id}
                             buildFocusToggle={buildFocusToggle}
                             showProjectBadgeInActions={false}
+                            showProjectCaption={showProjectCaption}
                             compactMetaEnabled={showListDetails}
                             enableDoubleClickEdit
                             projectDeadlineLabel={getProjectDeadlineLabel?.(task.id)}
@@ -1030,6 +1035,7 @@ export function AgendaView() {
                         taskId={task.id}
                         buildFocusToggle={buildFocusToggle}
                         showProjectBadgeInActions={false}
+                        showProjectCaption
                         compactMetaEnabled={showListDetails}
                         enableDoubleClickEdit
                     />
@@ -1201,6 +1207,7 @@ export function AgendaView() {
                                         taskId={task.id}
                                         buildFocusToggle={buildFocusToggle}
                                         showProjectBadgeInActions={false}
+                                        showProjectCaption
                                         compactMetaEnabled={showListDetails}
                                         enableDoubleClickEdit
                                         projectDeadlineLabel={getProjectDeadlineLabel(task.id)}
@@ -1316,6 +1323,7 @@ export function AgendaView() {
                                                         <div id={controlsId} className="ml-4 border-l border-border/40 pl-3">
                                                             <AgendaTaskList
                                                                 tasks={group.tasks}
+                                                                showProjectCaption={effectiveNextGroupBy !== 'project'}
                                                                 buildFocusToggle={buildFocusToggle}
                                                                 getProjectDeadlineLabel={getProjectDeadlineLabel}
                                                                 showListDetails={showListDetails}

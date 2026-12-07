@@ -493,6 +493,85 @@ describe('TaskItemDisplay', () => {
         expect(queryByText('Project Alpha')).not.toBeInTheDocument();
     });
 
+    it('names the project above the title once, and opens it from there', () => {
+        const onOpenProject = vi.fn();
+        const { getAllByText, getByRole } = render(
+            <LanguageProvider>
+                <TaskItemDisplay
+                    task={baseTask}
+                    project={baseProject}
+                    projectColor="#3b82f6"
+                    language="en"
+                    selectionMode={false}
+                    isViewOpen
+                    actions={{
+                        onToggleView: vi.fn(),
+                        onEdit: vi.fn(),
+                        onDelete: vi.fn(),
+                        onDuplicate: vi.fn(),
+                        onStatusChange: vi.fn(),
+                        onOpenProject,
+                        openAttachment: vi.fn(),
+                    }}
+                    visibleAttachments={[]}
+                    recurrenceRule=""
+                    recurrenceStrategy="strict"
+                    prioritiesEnabled={false}
+                    timeEstimatesEnabled={false}
+                    isStagnant={false}
+                    showQuickDone={false}
+                    showProjectBadgeInActions={false}
+                    showProjectCaption
+                    readOnly={false}
+                    t={(key: string) => key}
+                />
+            </LanguageProvider>
+        );
+
+        // The caption stands in for the badge among the details.
+        expect(getAllByText('Project Alpha')).toHaveLength(1);
+        const caption = getByRole('button', { name: /Project Alpha/ });
+        const title = getByRole('button', { name: 'task.toggleDetails' });
+        expect(caption.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+        fireEvent.click(caption);
+        expect(onOpenProject).toHaveBeenCalledWith('project-1');
+    });
+
+    it('names the area above the title of a task without a project', () => {
+        const { getAllByText } = render(
+            <LanguageProvider>
+                <TaskItemDisplay
+                    task={baseTask}
+                    area={{ id: 'area-1', name: 'Home', color: '#10b981', order: 0, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }}
+                    language="en"
+                    selectionMode={false}
+                    isViewOpen={false}
+                    actions={{
+                        onToggleView: vi.fn(),
+                        onEdit: vi.fn(),
+                        onDelete: vi.fn(),
+                        onDuplicate: vi.fn(),
+                        onStatusChange: vi.fn(),
+                        openAttachment: vi.fn(),
+                    }}
+                    visibleAttachments={[]}
+                    recurrenceRule=""
+                    recurrenceStrategy="strict"
+                    prioritiesEnabled={false}
+                    timeEstimatesEnabled={false}
+                    isStagnant={false}
+                    showQuickDone={false}
+                    showProjectCaption
+                    readOnly={false}
+                    t={(key: string) => key}
+                />
+            </LanguageProvider>
+        );
+
+        expect(getAllByText('Home')).toHaveLength(1);
+    });
+
     it('renders inline markdown inside expanded checklist item titles', () => {
         const markdownChecklistTask: Task = {
             ...baseTask,

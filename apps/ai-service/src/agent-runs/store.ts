@@ -23,7 +23,9 @@ import {
   type RunImageRef,
   type RunReply,
   type RunKind,
+  type RunOrigin,
   type RunResult,
+  type RunReview,
 } from './types'
 
 export const AGENT_RUNS_SCHEMA_SQL = `
@@ -113,6 +115,13 @@ const RUN_COLUMNS_ADDED: Array<[string, string]> = [
   ['parent_run_id', 'TEXT'],
   // The confirmation the user approved for the turn in flight (see approvedConfirm).
   ['approved', 'TEXT'],
+  // Where the task was when the run was queued (inbox, next, waiting…); null on older rows = inbox.
+  ['task_status', 'TEXT'],
+  // Who started the run (user / inbox / autorun / steward) and, for the steward, why.
+  ['origin', 'TEXT'],
+  ['origin_note', 'TEXT'],
+  // The QA reviewer's verdict on the latest finished turn (JSON RunReview); null = never reviewed.
+  ['review', 'TEXT'],
 ]
 
 interface AccessRow {
@@ -137,6 +146,10 @@ interface RunRow {
   task_id: string
   task_title: string
   task_description: string
+  task_status?: string | null
+  origin?: string | null
+  origin_note?: string | null
+  review?: string | null
   state: string
   session_id: string | null
   cwd: string | null
@@ -168,6 +181,34 @@ interface EventRow {
 /** Event kinds that count as a visible step in the UI. */
 const STEP_KINDS = new Set(['say', 'tool', 'user', 'done', 'error'])
 
+/** Longest "what it is doing now" line sent with the list. */
+const NOW_STEP_MAX = 160
+/** Finished runs the usual working time is taken from, and the fewest that make it meaningful. */
+const USUAL_RUN_SAMPLE = 30
+const USUAL_RUN_MIN_SAMPLE = 5
+
+const flat = (text: string): string => {
+  const line = text.replace(/\s+/g, ' ').trim()
+  return line.length > NOW_STEP_MAX ? line.slice(0, NOW_STEP_MAX - 1) + '…' : line
+}
+
+/**
+ * One line for a step of a working agent, in the words closest to the user's:
+ * what the agent said, or what the call is for. A shell command is shown by
+ * the purpose the agent gave it, when it gave one.
+ */
+export function stepLine(kind: string, payload: Record<string, unknown>): string {
+  const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+  if (kind !== 'tool') return flat(str(payload.text))
+  if (str(payload.name) === 'Bash') {
+    const purpose = parseJson<{ description?: unknown }>(str(payload.input), {}).description
+    if (typeof purpose === 'string' && purpose.trim()) return flat(purpose)
+  }
+  const tool = str(payload.tool) || str(payload.name)
+  const call = str(payload.call)
+  return flat(tool && call ? `${tool}: ${call}` : tool || call)
+}
+
 function parseJson<T>(raw: string | null, fallback: T): T {
   if (!raw) return fallback
   try {
@@ -177,6 +218,13 @@ function parseJson<T>(raw: string | null, fallback: T): T {
   }
 }
 
+/** The `user` event of a reply; the reviewer's messages are marked so nobody takes them for the user's. */
+function userPayload(reply: RunReply, text: string, images: RunImageRef[]): Record<string, unknown> {
+  return { text, reply: reply.kind, ...(images.length ? { images } : {}), ...(reply.from === 'reviewer' ? { from: 'reviewer' } : {}) }
+}
+
+const ORIGINS: ReadonlySet<string> = new Set(['user', 'inbox', 'autorun', 'steward'])
+
 function toRecord(r: RunRow): AgentRunRecord {
   return {
     id: r.id,
@@ -185,6 +233,10 @@ function toRecord(r: RunRow): AgentRunRecord {
     taskId: r.task_id,
     taskTitle: r.task_title,
     taskDescription: r.task_description,
+    taskStatus: r.task_status ?? null,
+    origin: ORIGINS.has(r.origin ?? '') ? (r.origin as RunOrigin) : null,
+    originNote: r.origin_note ?? null,
+    review: parseJson<RunReview | null>(r.review ?? null, null),
     state: r.state as AgentRunState,
     sessionId: r.session_id,
     cwd: r.cwd,
@@ -206,8 +258,11 @@ export interface EnqueueInput {
   taskId: string
   taskTitle: string
   taskDescription?: string
+  taskStatus?: string | null
   kind?: RunKind
   parentRunId?: string | null
+  origin?: RunOrigin | null
+  originNote?: string | null
 }
 
 function toAccess(r: AccessRow): AccessRecord {
@@ -271,6 +326,11 @@ export class AgentRunStore {
     return r ? toRecord(r) : null
   }
 
+  /** Every task that has ever had a run, in any state (closed included). */
+  taskIdsWithRuns(): Set<string> {
+    return new Set(this.db.query<{ task_id: string }, []>('SELECT DISTINCT task_id FROM agent_runs').all().map((r) => r.task_id))
+  }
+
   /** Queue a run for a task. Idempotent: an existing active run is returned as-is. */
   enqueue(input: EnqueueInput): { run: AgentRunRecord; created: boolean } {
     const existing = this.activeForTask(input.taskId)
@@ -278,9 +338,21 @@ export class AgentRunStore {
     const id = randomUUID()
     const ts = this.iso()
     this.db.run(
-      `INSERT INTO agent_runs (id, kind, parent_run_id, task_id, task_title, task_description, state, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
-      [id, input.kind ?? 'task', input.parentRunId ?? null, input.taskId, input.taskTitle, input.taskDescription ?? '', ts, ts]
+      `INSERT INTO agent_runs (id, kind, parent_run_id, task_id, task_title, task_description, task_status, origin, origin_note, state, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+      [
+        id,
+        input.kind ?? 'task',
+        input.parentRunId ?? null,
+        input.taskId,
+        input.taskTitle,
+        input.taskDescription ?? '',
+        input.taskStatus ?? null,
+        input.origin ?? null,
+        input.originNote?.trim() || null,
+        ts,
+        ts,
+      ]
     )
     return { run: this.get(id)!, created: true }
   }
@@ -307,6 +379,47 @@ export class AgentRunStore {
         kind: e.kind as AgentRunEvent['kind'],
         payload: parseJson<Record<string, unknown>>(e.payload, {}),
       }))
+  }
+
+  /**
+   * What each of these runs did last: its newest own step (not a subagent's),
+   * by run id. Runs with nothing to show are left out.
+   */
+  nowSteps(runIds: string[]): Map<string, { seq: number; text: string }> {
+    const out = new Map<string, { seq: number; text: string }>()
+    const recent = this.db.query<EventRow, [string]>(
+      "SELECT * FROM agent_run_events WHERE run_id = ? AND kind IN ('say', 'tool') ORDER BY seq DESC LIMIT 8"
+    )
+    for (const id of runIds) {
+      for (const e of recent.all(id)) {
+        const payload = parseJson<Record<string, unknown>>(e.payload, {})
+        if (typeof payload.parent === 'string' && payload.parent) continue
+        const text = stepLine(e.kind, payload)
+        if (!text) continue
+        out.set(id, { seq: e.seq, text })
+        break
+      }
+    }
+    return out
+  }
+
+  /**
+   * How long an agent usually works on a task: the median working time of the
+   * latest finished task runs. Null until there are enough of them to say.
+   */
+  usualRunMs(): number | null {
+    const times = this.db
+      .query<{ duration_ms: number }, [number]>(
+        `SELECT duration_ms FROM agent_runs
+         WHERE kind = 'task' AND state IN ('done', 'closed') AND result IS NOT NULL AND duration_ms > 0
+         ORDER BY updated_at DESC LIMIT ?`
+      )
+      .all(USUAL_RUN_SAMPLE)
+      .map((r) => r.duration_ms)
+      .sort((a, b) => a - b)
+    if (times.length < USUAL_RUN_MIN_SAMPLE) return null
+    const mid = Math.floor(times.length / 2)
+    return times.length % 2 ? times[mid]! : Math.round((times[mid - 1]! + times[mid]!) / 2)
   }
 
   appendEvents(runId: string, events: RunEventInput[]): number {
@@ -348,6 +461,32 @@ export class AgentRunStore {
     return r?.s ?? 0
   }
 
+  /**
+   * Task runs closed since `sinceIso` that came back with a result, by what the
+   * result proposed for the task: `done` = the task was finished, `returned` =
+   * it went back to the user (next, waiting…). A run closed without applying
+   * its result is counted by its proposal all the same.
+   */
+  closedSince(sinceIso: string): { done: number; returned: number } {
+    const rows = this.db
+      .query<{ result: string | null }, [string]>(
+        "SELECT result FROM agent_runs WHERE kind = 'task' AND state = 'closed' AND result IS NOT NULL AND updated_at >= ?"
+      )
+      .all(sinceIso)
+    const out = { done: 0, returned: 0 }
+    for (const row of rows) {
+      let status: unknown
+      try {
+        status = (JSON.parse(row.result ?? 'null') as { changes?: { status?: unknown } } | null)?.changes?.status
+      } catch {
+        continue
+      }
+      if (status === 'done') out.done++
+      else out.returned++
+    }
+    return out
+  }
+
   /** Keep a screenshot the user attached to a reply. */
   addAttachment(runId: string, name: string, mime: string, data: Uint8Array): RunImageRef {
     const id = crypto.randomUUID()
@@ -386,6 +525,19 @@ export class AgentRunStore {
       .query<{ v: string | null }, []>("SELECT value AS v FROM agent_run_meta WHERE key = 'runner_seen_at'")
       .get()
     return r?.v ?? null
+  }
+
+  /** Small settings that belong to the agents and must survive restarts. */
+  getMeta(key: string): string | null {
+    return this.db.query<{ v: string }, [string]>('SELECT value AS v FROM agent_run_meta WHERE key = ?').get(key)?.v ?? null
+  }
+
+  setMeta(key: string, value: string): void {
+    this.db.run(
+      `INSERT INTO agent_run_meta (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      [key, value]
+    )
   }
 
   touchRunner(): void {
@@ -526,7 +678,7 @@ export class AgentRunStore {
     const text = reply.text.trim()
     const images = reply.images ?? []
     if (text || images.length) {
-      this.appendEvents(runId, [{ kind: 'user', payload: { text, reply: reply.kind, ...(images.length ? { images } : {}) } }])
+      this.appendEvents(runId, [{ kind: 'user', payload: userPayload(reply, text, images) }])
     }
 
     if (r.state === 'running') {
@@ -539,6 +691,7 @@ export class AgentRunStore {
       ])
     } else if (r.state === 'queued') {
       const prev = parseJson<RunReply | null>(r.reply, null)
+      // A merged reply is no longer the reviewer's alone, so it loses `from`.
       const merged: RunReply = prev
         ? {
             kind: prev.kind,
@@ -591,6 +744,80 @@ export class AgentRunStore {
       JSON.stringify(confirm),
       runId,
     ])
+  }
+
+  // ── QA review ─────────────────────────────────────────────────────────────
+
+  /**
+   * Write a run's review. With `whilePending` the write happens only if the
+   * review in progress is still the one that started at that time — a newer
+   * turn (and its own review) must not be overwritten by a late verdict.
+   * With `whileDone` the run must also still be `done`. False when nothing was written.
+   */
+  setReview(runId: string, review: RunReview | null, opts: { whilePending?: string; whileDone?: boolean } = {}): boolean {
+    const where = ['id = ?']
+    const args: Array<string | null> = [review ? JSON.stringify(review) : null, this.iso(), runId]
+    if (opts.whileDone) where.push("state = 'done'")
+    if (opts.whilePending !== undefined) {
+      where.push("json_extract(review, '$.status') = 'pending' AND json_extract(review, '$.startedAt') = ?")
+      args.push(opts.whilePending)
+    }
+    return this.db.run(`UPDATE agent_runs SET review = ?, updated_at = ? WHERE ${where.join(' AND ')}`, args).changes > 0
+  }
+
+  /**
+   * The reviewer sends the work back: re-queue the run with its message, in
+   * one statement guarded by "still done, still this review". If the user
+   * accepted, replied or closed the run in the meantime, nothing happens.
+   */
+  returnFromReview(runId: string, review: RunReview, text: string, whilePending: string): boolean {
+    const reply: RunReply = { kind: 'message', text, from: 'reviewer' }
+    let done = false
+    this.db.transaction(() => {
+      const ts = this.iso()
+      const res = this.db.run(
+        `UPDATE agent_runs SET state = 'queued', reply = ?, approved = NULL, review = ?, updated_at = ?
+         WHERE id = ? AND state = 'done'
+           AND json_extract(review, '$.status') = 'pending' AND json_extract(review, '$.startedAt') = ?`,
+        [JSON.stringify(reply), JSON.stringify(review), ts, runId, whilePending]
+      )
+      if (res.changes === 0) return
+      this.appendEvents(runId, [{ kind: 'user', payload: userPayload(reply, text.trim(), []) }])
+      done = true
+    })()
+    return done
+  }
+
+  /**
+   * Reviews cut short by a restart never end by themselves: mark them failed,
+   * so the runs are plainly with the user. Returns how many there were.
+   */
+  failInterruptedReviews(): number {
+    return this.db.run(
+      `UPDATE agent_runs SET review = json_set(review, '$.status', 'failed', '$.error', 'interrupted by a restart', '$.at', ?)
+       WHERE json_extract(review, '$.status') = 'pending'`,
+      [this.iso()]
+    ).changes
+  }
+
+  /**
+   * Reviews that ended since `sinceIso`, closed runs included: runs accepted
+   * by the reviewer, and how many times work was sent back.
+   */
+  reviewsSince(sinceIso: string): { accepted: number; returned: number } {
+    const rows = this.db
+      .query<{ review: string }, [string]>(
+        "SELECT review FROM agent_runs WHERE review IS NOT NULL AND json_extract(review, '$.at') >= ?"
+      )
+      .all(sinceIso)
+    const out = { accepted: 0, returned: 0 }
+    for (const row of rows) {
+      const r = parseJson<RunReview | null>(row.review, null)
+      if (!r) continue
+      if (r.status === 'accepted') out.accepted++
+      out.returned += Math.max(0, Number(r.rounds) || 0)
+    }
+    return out
   }
 
   /** Stop: a running turn is interrupted on its next heartbeat; a queued run parks at once. */

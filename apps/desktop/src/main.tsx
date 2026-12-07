@@ -9,6 +9,7 @@ import { LanguageProvider } from './contexts/language-context';
 import { isTauriRuntime } from './lib/runtime';
 import { reportError } from './lib/report-error';
 import { idbGet, webStorage } from './lib/storage-adapter-web';
+import { ensureWebSession } from './lib/web-session';
 import { isDiagnosticsEnabled, logError, logInfo, logWarn, setupGlobalErrorLogging } from './lib/app-log';
 import {
     THEME_STORAGE_KEY,
@@ -210,6 +211,8 @@ async function restoreWebviewZoomState() {
 }
 
 async function bootstrap() {
+    // Web build without a baked token: nothing starts until the person is signed in.
+    await ensureWebSession();
     await initStorage();
     setupGlobalErrorLogging();
     if (!isQuickAddWindow) {

@@ -197,6 +197,30 @@ describe('CommitmentPipeline', () => {
     expect(proposer.propose).toHaveBeenCalledTimes(1)
   })
 
+  it('a letter from a person skips the pre-filter; a notification does not', async () => {
+    const proposer = {
+      propose: mock(async () => makeProposal({ is_actionable: false })),
+    } as unknown as Proposer
+    const writer = { write: mock() } as unknown as ProposalWriter
+    const p = new CommitmentPipeline(proposer, writer, { minConfidence: 0.7, useL0: true }, silent())
+    const mail = (text: string, automated: boolean): CaptureRecord =>
+      record({ text, sourceChannel: 'email', sourceMeta: { app: 'Gmail', ...(automated ? { automated: true } : {}) } })
+
+    // No word of the lexicon in it, and not in a language the lexicon covers.
+    const personal = await p.run(mail('Subject: Reunión\n\nHola, nos vemos el jueves en la escuela', false))
+    expect(personal.kind).not.toBe('l0-skip')
+    expect(proposer.propose).toHaveBeenCalledTimes(1)
+
+    const digest = await p.run(mail('Subject: Novedades\n\nResumen semanal de la comunidad', true))
+    expect(digest.kind).toBe('l0-skip')
+    expect(proposer.propose).toHaveBeenCalledTimes(1)
+
+    // A notification that asks for something reaches the Proposer.
+    const bill = await p.run(mail('Subject: Cuota pendiente\n\nLes solicitamos abonar a la brevedad', true))
+    expect(bill.kind).not.toBe('l0-skip')
+    expect(proposer.propose).toHaveBeenCalledTimes(2)
+  })
+
   it('returns error when proposer throws', async () => {
     const proposer = {
       propose: mock(async () => {

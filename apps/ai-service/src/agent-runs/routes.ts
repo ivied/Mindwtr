@@ -10,6 +10,13 @@ import type { Hono } from 'hono'
 import type { CreateTaskParams, Task } from '../api/mindwtr-client'
 import type { AgentRunStore } from './store'
 import { TELEGRAM_ACCESS, mountTelegramRoutes, type TelegramAgentApi } from './telegram-routes'
+import { SLACK_ACCESS, SLACK_ACCESS_PATTERN, mountSlackRoutes, type SlackAgentApi } from './slack-routes'
+import { circleLine } from '../memory/circle'
+import { mountAssistantRoutes, type AssistantRoutesDeps } from './assistant-routes'
+import { mountSessionReviewRoutes, type SessionReviewMindwtr, type SessionReviewStore } from './session-review-routes'
+import { mountSessionRoutes, type SessionStore } from './session-routes'
+import { mountStewardRoutes } from './steward-routes'
+import type { RunReviewer } from './review'
 import {
   stateOfPending,
   type AccessSpec,
@@ -31,6 +38,10 @@ export interface AgentRunsMindwtr {
   updateTask(id: string, updates: Partial<CreateTaskParams>): Promise<Task>
   completeTask(id: string): Promise<Task>
   search(query: string): Promise<{ tasks: Task[]; projects: unknown[] }>
+  /** Needed by the session reviews only. */
+  createTask?(params: CreateTaskParams): Promise<Task>
+  /** Project titles for the steward's task list; optional. */
+  listProjects?(): Promise<Array<{ id: string; title: string }>>
 }
 
 export interface AgentRunsHttpDeps {
@@ -62,10 +73,35 @@ export interface AgentRunsHttpDeps {
    * run (there is nothing to set up: the client lives in this process).
    */
   telegram?: TelegramAgentApi
+  /**
+   * The Telegram account is connected, but its client lives in another
+   * process that serves /v1/telegram/* itself (see gateway.ts).
+   */
+  telegramElsewhere?: boolean
+  /**
+   * The user's Slack workspaces, when posting is switched on in at least one
+   * (SLACK_SEND_TEAMS). Mounts /v1/slack/* and makes `slack` an access that
+   * needs no provisioning run, like `telegram`.
+   */
+  slack?: SlackAgentApi
+  /** Same, but the Slack sessions live in another process (see gateway.ts). */
+  slackElsewhere?: boolean
+  /** The group where agents ask the user's human assistant. Mounts /v1/assistant/*. */
+  assistant?: Pick<AssistantRoutesDeps, 'bot' | 'account'>
+  /** Claude Code sessions on the user's other computers. Mounts /v1/sessions/*. */
+  sessions?: SessionStore
+  /** Morning reviews of the user's own sessions. Mounts /v1/session-reviews/*. */
+  sessionReviews?: SessionReviewStore
+  /**
+   * QA reviewer of finished task runs (./review). Set in the gateway only —
+   * the worker mounts these routes too, and a run must not be reviewed twice.
+   */
+  reviewer?: RunReviewer
   now?: () => Date
   log?: (msg: string) => void
 }
 
+const CLAIM_CONTEXT_TIMEOUT_MS = 8000
 const REPLY_KINDS: ReadonlySet<string> = new Set(['answer', 'approve', 'reject', 'message', 'resume'])
 const EVENT_KINDS: ReadonlySet<string> = new Set(['say', 'tool', 'tool_result', 'user', 'done', 'error'])
 const FINISH_STATES: ReadonlySet<string> = new Set(['question', 'confirm', 'done', 'stopped', 'error'])
@@ -289,12 +325,31 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
    * Accesses this server provides itself. Asking for one switches its registry
    * row on at once instead of starting a provisioning run.
    */
-  const builtinAccess = (service: string): AccessSpec | null =>
-    deps.telegram && /^(личный\s+)?(telegram|телеграмм?|tg)$/i.test(service.replace(/\(.*\)/, '').trim()) ? TELEGRAM_ACCESS : null
+  const builtinAccess = (service: string): AccessSpec | null => {
+    const name = service.replace(/\(.*\)/, '').trim()
+    if ((deps.telegram || deps.telegramElsewhere) && /^(личный\s+)?(telegram|телеграмм?|tg)$/i.test(name)) return TELEGRAM_ACCESS
+    if ((deps.slack || deps.slackElsewhere) && SLACK_ACCESS_PATTERN.test(name)) return SLACK_ACCESS
+    return null
+  }
   const connectedText = (access: AccessSpec): string =>
     `Доступ «${access.name}» подключён (${access.scope === 'write' ? 'чтение и запись' : 'только чтение'}). ${access.notes}`.trim()
 
   if (deps.telegram) mountTelegramRoutes(app, { store, telegram: deps.telegram, log: deps.log })
+  if (deps.slack) mountSlackRoutes(app, { store, slack: deps.slack, log: deps.log })
+  if (deps.assistant) mountAssistantRoutes(app, { store, ...deps.assistant, runnerToken: deps.runnerToken, log: deps.log })
+  if (deps.sessions) mountSessionRoutes(app, { store, sessions: deps.sessions, runnerToken: deps.runnerToken, now: deps.now, log: deps.log })
+  const createTask = mindwtr.createTask?.bind(mindwtr)
+  if (deps.sessionReviews && createTask) {
+    const tasks: SessionReviewMindwtr = { listTasks: (p) => mindwtr.listTasks(p), getTask: (id) => mindwtr.getTask(id), updateTask: (id, u) => mindwtr.updateTask(id, u), createTask }
+    mountSessionReviewRoutes(app, { reviews: deps.sessionReviews, mindwtr: tasks, runnerToken: deps.runnerToken, log: deps.log })
+  }
+  const listProjects = mindwtr.listProjects?.bind(mindwtr)
+  mountStewardRoutes(app, {
+    store,
+    mindwtr: { listTasks: (p) => mindwtr.listTasks(p), ...(listProjects ? { listProjects } : {}) },
+    runnerToken: deps.runnerToken,
+    log: deps.log,
+  })
 
   /** A provisioning run ended: tell every task run that was waiting for it. */
   const wakeParent = (child: AgentRunRecord, access: AccessSpec | null, why = ''): void => {
@@ -358,6 +413,51 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
     return removed ? c.json({ ok: true }) : c.json({ error: 'not found' }, 404)
   })
 
+  // Who is who: the people and places the user deals with and where the
+  // conversation with each lives. Agents get the whole map with a task and
+  // ask here for one entry in full.
+  app.get('/v1/circle', (c) => {
+    const circle = deps.memory?.circle
+    const query = str(c.req.query('q'), 200).trim()
+    if (query && circle) {
+      const found = circle.find(query)
+      return c.json({
+        query,
+        entries: found,
+        text: found.length ? found.map((e) => `- ${circleLine(e)} [${e.slug}]`).join('\n') : `В справочнике нет никого по слову «${query}». Попробуй другое слово или имя.`,
+      })
+    }
+    return c.json({ entries: circle?.list() ?? [], map: circle?.map() ?? '', available: !!circle })
+  })
+
+  app.get('/v1/circle/:slug', (c) => {
+    const circle = deps.memory?.circle
+    if (!circle) return c.json({ error: 'memory is not available' }, 503)
+    const slug = c.req.param('slug')
+    const entry = circle.get(slug)
+    if (!entry) return c.json({ error: `в карте нет записи «${slug}»; весь список — GET /v1/circle` }, 404)
+    return c.json({ entry, text: circle.describe(slug) })
+  })
+
+  // Creates an entry or changes the fields sent; the rest keep their values.
+  app.put('/v1/circle/:slug', async (c) => {
+    const circle = deps.memory?.circle
+    if (!circle) return c.json({ error: 'memory is not available' }, 503)
+    const body = await c.req.json().catch(() => null)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'нужен JSON-объект с полями записи' }, 400)
+    try {
+      return c.json({ entry: circle.save(c.req.param('slug'), body as Record<string, unknown>) })
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400)
+    }
+  })
+
+  app.delete('/v1/circle/:slug', (c) => {
+    const circle = deps.memory?.circle
+    if (!circle) return c.json({ error: 'memory is not available' }, 503)
+    return circle.remove(c.req.param('slug')) ? c.json({ ok: true }) : c.json({ error: 'not found' }, 404)
+  })
+
   // Where a service sends the browser after a sign-in the runner started.
   // Public on purpose (the browser has no token): the unguessable \`state\` is
   // what ties the request to a run that is waiting for exactly this sign-in.
@@ -398,13 +498,19 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
   app.get('/v1/agent-runs', (c) => {
     store.reapStale(staleAfterMs)
     const includeClosed = c.req.query('all') === '1'
+    const items = store.list({ includeClosed }).map(view)
+    // A working run carries its latest step, so the overview can say what it is doing.
+    const nowSteps = store.nowSteps(items.filter((r) => r.state === 'running').map((r) => r.id))
     return c.json({
-      items: store.list({ includeClosed }).map(view),
+      items: items.map((r) => (nowSteps.has(r.id) ? { ...r, nowStep: nowSteps.get(r.id) } : r)),
+      usualRunMs: store.usualRunMs(),
       spentTodayUsd: spentToday(),
       dailyBudgetUsd: deps.dailyBudgetUsd,
       quotaTodayPct: quotaToday(),
       dailyQuotaPct,
       hold: holdReason(),
+      today: store.closedSince(startOfLocalDay(now())),
+      reviewsToday: store.reviewsSince(startOfLocalDay(now())),
       runnerSeenAt: store.lastRunnerSeenAt(),
       accesses: store.listAccesses(),
       now: now().toISOString(),
@@ -420,8 +526,9 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
   })
 
   // Enqueue one task ({ taskId }) or every inbox task without an active run ({ inbox: true }).
+  // The steward adds { origin: 'steward', why } with the runner token; the run remembers who started it.
   app.post('/v1/agent-runs', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { taskId?: unknown; inbox?: unknown; provision?: unknown }
+    const body = (await c.req.json().catch(() => ({}))) as { taskId?: unknown; inbox?: unknown; provision?: unknown; origin?: unknown; why?: unknown }
     if (body.provision && typeof body.provision === 'object') {
       const p = body.provision as { service?: unknown; scope?: unknown; note?: unknown }
       const service = str(p.service, 120).trim()
@@ -444,10 +551,15 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
     try {
       if (typeof body.taskId === 'string' && body.taskId) {
         const task = await mindwtr.getTask(body.taskId)
+        // Only the runner may say the steward chose the task; anyone else handing one over is the user.
+        const bySteward = body.origin === 'steward' && !!deps.runnerToken && c.req.header('x-runner-token') === deps.runnerToken
         const { run, created } = store.enqueue({
           taskId: task.id,
           taskTitle: task.title,
           taskDescription: task.description ?? '',
+          taskStatus: task.status ?? null,
+          origin: bySteward ? 'steward' : 'user',
+          originNote: bySteward ? str(body.why, 400) : null,
         })
         return c.json({ enqueued: created ? 1 : 0, items: [view(run)] })
       }
@@ -460,6 +572,8 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
             taskId: t.id,
             taskTitle: t.title,
             taskDescription: t.description ?? '',
+            taskStatus: 'inbox',
+            origin: 'inbox',
           })
           if (created) enqueued += 1
           items.push(view(run))
@@ -664,7 +778,12 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
       for (const item of claimed) {
         if (item.run.kind !== 'task' || item.run.sessionId) continue
         try {
-          const context = await deps.memory.taskContext(`${item.run.taskTitle}\n${item.run.taskDescription}`)
+          // Bounded: the runner gives a claim 20 seconds, and a run claimed into a reply it never
+          // receives is lost ("runner lost"). Better to start without the context than not to start.
+          const context = await Promise.race([
+            deps.memory.taskContext(`${item.run.taskTitle}\n${item.run.taskDescription}`),
+            new Promise<string>((_, reject) => setTimeout(() => reject(new Error('timed out')), CLAIM_CONTEXT_TIMEOUT_MS)),
+          ])
           if (context) item.context = context
         } catch (err) {
           log(`memory context failed for ${item.run.id.slice(0, 8)}: ${(err as Error).message}`)
@@ -746,6 +865,15 @@ export function mountAgentRunsRoutes(app: Hono, deps: AgentRunsHttpDeps): void {
       wakeParent(run, access, run.result?.summary ?? '')
     }
     log(`finish ${id.slice(0, 8)} → ${run.state}`)
+    // A task run that says it is done goes past the reviewer before the user sees it.
+    if (wasRunning && !provisioning && run.state === 'done' && deps.reviewer) {
+      try {
+        const reviewed = deps.reviewer.start(run.id)
+        if (reviewed) return c.json({ run: view(reviewed) })
+      } catch (err) {
+        log(`review not started for ${id.slice(0, 8)}: ${(err as Error).message}`)
+      }
+    }
     return c.json({ run: view(run) })
   })
 }

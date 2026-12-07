@@ -216,9 +216,13 @@ export class ProposalApplier {
       throw new Error('split payload has empty resultTasks')
     }
 
+    // Sequential: the sub-actions are steps, so only the first open one shows
+    // in Next. Without an explicit order Mindwtr takes them by creation time,
+    // which is the order they are created in below.
     const project = await this.mindwtr.createProject({
       title: umbrella.title,
       color: '#7c3aed',
+      isSequential: true,
       ...(umbrella.description ? { supportNotes: umbrella.description } : {}),
     })
 

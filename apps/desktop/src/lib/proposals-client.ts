@@ -5,6 +5,8 @@
  * When unset, isProposalsAvailable() returns false and views should hide.
  */
 
+import { aiServiceToken } from './web-session';
+
 export type ProposalType = 'create' | 'modify' | 'delete' | 'merge' | 'split' | 'move';
 
 export type ProposalStatus =
@@ -82,21 +84,20 @@ export interface CommentResult {
 }
 
 const BASE_URL = String(import.meta.env.VITE_AI_SERVICE_URL ?? '').replace(/\/$/, '');
-const TOKEN = String(import.meta.env.VITE_AI_SERVICE_TOKEN ?? '').trim();
 
 export function isProposalsAvailable(): boolean {
-    return Boolean(BASE_URL && TOKEN);
+    return Boolean(BASE_URL && aiServiceToken());
 }
 
 function authHeaders(): HeadersInit {
     return {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${TOKEN}`,
+        Authorization: `Bearer ${aiServiceToken()}`,
     };
 }
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-    if (!BASE_URL || !TOKEN) {
+    if (!BASE_URL || !aiServiceToken()) {
         throw new Error('AI Service is not configured (VITE_AI_SERVICE_URL/TOKEN missing)');
     }
     const res = await fetch(`${BASE_URL}${path}`, {

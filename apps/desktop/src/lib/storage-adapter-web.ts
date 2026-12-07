@@ -1,6 +1,7 @@
 import { AppData, StorageAdapter } from '@mindwtr/core';
 import { reportError } from './report-error';
 import { cloudDataUrl, cloudToken, isOriginMismatchedUrl } from './cloud-target';
+import { webSignInRequired } from './web-session';
 
 const DB_NAME = 'mindwtr';
 const STORE_NAME = 'app-data';
@@ -13,6 +14,7 @@ const SYNC_BACKEND_KEY = 'mindwtr-sync-backend';
 const CLOUD_URL_KEY = 'mindwtr-cloud-url';
 const CLOUD_TOKEN_KEY = 'mindwtr-cloud-token';
 const CLOUD_PROVIDER_KEY = 'mindwtr-cloud-provider';
+const CLOUD_REMEMBER_TOKEN_KEY = 'mindwtr-cloud-remember-token';
 
 const EMPTY_DATA: AppData = { tasks: [], projects: [], sections: [], areas: [], settings: {} };
 
@@ -148,6 +150,16 @@ const ensureSyncSettingsConfigured = (): void => {
     if (isOriginMismatchedUrl(currentUrl)) {
         localStorage.setItem(CLOUD_URL_KEY, desiredUrl);
         localStorage.setItem(CLOUD_PROVIDER_KEY, 'selfhosted');
+    }
+
+    // Signed-in build: the sync token is the web session, whatever was stored
+    // before. A service token remembered by an older bundle is dropped — this
+    // browser must not keep it.
+    if (webSignInRequired()) {
+        localStorage.removeItem(CLOUD_TOKEN_KEY);
+        localStorage.removeItem(CLOUD_REMEMBER_TOKEN_KEY);
+        setCloudToken(cloudToken());
+        return;
     }
 
     // The token lives in sessionStorage (cleared on tab close), so re-seed it

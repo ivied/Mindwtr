@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, mock } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { Hono } from 'hono'
-import { AgentRunStore } from './store'
+import { AgentRunStore, stepLine } from './store'
 import { buildTaskPatch, mountAgentRunsRoutes, sanitizeChanges, type AgentRunsMindwtr } from './routes'
 import type { Task } from '../api/mindwtr-client'
 
@@ -164,6 +164,70 @@ describe('AgentRunStore', () => {
     expect(store.heartbeat(c.id).stop).toBe(true)
     expect(store.get(c.id)!.state).toBe('queued')
   })
+
+  it('counts runs closed today by what their result proposed', () => {
+    const since = clock.toISOString()
+    const finishWith = (taskId: string, status?: string) => {
+      const run = store.enqueue({ taskId, taskTitle: taskId }).run
+      store.claim('mac', 1)
+      store.finish(run.id, { state: 'done', result: { summary: 'ok', evidence: [], changes: status ? { status } : {} } })
+      return run.id
+    }
+    tick(1000)
+    store.close(finishWith('t1', 'done'))
+    store.close(finishWith('t2', 'next'))
+    store.close(finishWith('t3', 'waiting'))
+    finishWith('t4', 'done') // parked with a result, not closed yet
+    const noResult = store.enqueue({ taskId: 't5', taskTitle: 't5' }).run
+    store.close(noResult.id) // dismissed before it produced anything
+
+    expect(store.closedSince(since)).toEqual({ done: 1, returned: 2 })
+    tick(1000)
+    expect(store.closedSince(clock.toISOString())).toEqual({ done: 0, returned: 0 })
+  })
+
+  it('tells what a working run did last, in the words closest to the user', () => {
+    const run = store.enqueue({ taskId: 't1', taskTitle: 't1' }).run
+    store.claim('mac', 1)
+    expect(store.nowSteps([run.id]).has(run.id)).toBe(false)
+    store.appendEvents(run.id, [
+      { kind: 'say', payload: { text: 'Смотрю почту.\nДва письма.' } },
+      {
+        kind: 'tool',
+        payload: {
+          name: 'Bash',
+          tool: 'Shell',
+          call: 'curl -s https://example.test',
+          input: JSON.stringify({ command: 'curl -s https://example.test', description: 'Проверяет ответ сервиса' }),
+        },
+      },
+      { kind: 'tool_result', payload: { output: 'ok' } },
+      { kind: 'say', payload: { text: 'шум субагента', parent: 'tool-1' } },
+    ])
+    expect(store.nowSteps([run.id, 'no-such-run']).get(run.id)).toEqual({ seq: 2, text: 'Проверяет ответ сервиса' })
+
+    expect(stepLine('say', { text: 'Смотрю почту.\nДва письма.' })).toBe('Смотрю почту. Два письма.')
+    expect(stepLine('tool', { name: 'Read', tool: 'Файл', call: 'читает notes.md' })).toBe('Файл: читает notes.md')
+    // A shell command without a stated purpose, or with input cut off mid-JSON, falls back to the command.
+    expect(stepLine('tool', { name: 'Bash', tool: 'Shell', call: 'ls', input: '{"command":"ls"}' })).toBe('Shell: ls')
+    expect(stepLine('tool', { name: 'Bash', tool: 'Shell', call: 'ls', input: '{"command":"ls' })).toBe('Shell: ls')
+    expect(stepLine('say', { text: 'я'.repeat(400) })).toHaveLength(160)
+  })
+
+  it('takes the usual working time from the latest finished runs', () => {
+    const finishAfter = (taskId: string, ms: number) => {
+      const run = store.enqueue({ taskId, taskTitle: taskId }).run
+      store.claim('mac', 1)
+      tick(ms)
+      store.finish(run.id, { state: 'done', result: { summary: 'ok', evidence: [], changes: {} } })
+      store.close(run.id)
+    }
+    ;[60_000, 240_000, 120_000, 180_000].forEach((ms, i) => finishAfter(`t${i}`, ms))
+    // Too few runs to call anything usual.
+    expect(store.usualRunMs()).toBeNull()
+    finishAfter('t9', 600_000)
+    expect(store.usualRunMs()).toBe(180_000)
+  })
 })
 
 describe('result → task patch', () => {
@@ -217,6 +281,26 @@ describe('routes', () => {
     const list = (await (await app.request('/v1/agent-runs')).json()) as { items: unknown[]; dailyBudgetUsd: number }
     expect(list.items).toHaveLength(2)
     expect(list.dailyBudgetUsd).toBe(1)
+  })
+
+  it('sends the latest step of a working run with the list', async () => {
+    await post('/v1/agent-runs', { taskId: 't1' })
+    const run = store.claim('mac', 1)[0]!.run
+    store.appendEvents(run.id, [{ kind: 'say', payload: { text: 'Смотрю почту.' } }])
+    const list = (await (await app.request('/v1/agent-runs')).json()) as {
+      items: Array<{ nowStep?: { seq: number; text: string } }>
+      usualRunMs: number | null
+    }
+    expect(list.items[0]!.nowStep).toEqual({ seq: 1, text: 'Смотрю почту.' })
+    expect(list.usualRunMs).toBeNull()
+  })
+
+  it('remembers which list a task was handed over from', async () => {
+    mindwtr.getTask = mock(async (id: string) => taskOf({ id, status: 'next' }))
+    const one = (await (await post('/v1/agent-runs', { taskId: 't9' })).json()) as { items: Array<{ taskStatus: string | null }> }
+    expect(one.items[0]!.taskStatus).toBe('next')
+    const inbox = (await (await post('/v1/agent-runs', { inbox: true })).json()) as { items: Array<{ taskStatus: string | null }> }
+    expect(inbox.items.map((r) => r.taskStatus)).toEqual(['inbox', 'inbox'])
   })
 
   it('runs the full loop: claim → events → confirm → approve → done → accept', async () => {

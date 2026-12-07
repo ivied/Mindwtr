@@ -297,7 +297,7 @@ describe('ProposalApplier — split', () => {
   it('creates a Project from the first resultTask, links sub-actions, deletes source', async () => {
     let nextTaskId = 0
     let nextProjectId = 0
-    const createdProjects: { title: string }[] = []
+    const createdProjects: { title: string; isSequential?: boolean }[] = []
     const createdTasks: { title: string; projectId?: string }[] = []
     const deleted: string[] = []
     const mindwtr = makeMindwtr({
@@ -309,7 +309,7 @@ describe('ProposalApplier — split', () => {
       }),
       createProject: mock(async (params) => {
         nextProjectId += 1
-        createdProjects.push({ title: params.title })
+        createdProjects.push({ title: params.title, isSequential: params.isSequential })
         return {
           id: `proj-${nextProjectId}`,
           title: params.title,
@@ -345,7 +345,8 @@ describe('ProposalApplier — split', () => {
       expect(result.projectTitle).toBe('Renovation project')
       expect(result.appliedTaskIds).toEqual(['task-1', 'task-2'])
     }
-    expect(createdProjects).toEqual([{ title: 'Renovation project' }])
+    // The sub-actions are steps: the project is sequential, steps in the given order.
+    expect(createdProjects).toEqual([{ title: 'Renovation project', isSequential: true }])
     expect(createdTasks).toEqual([
       { title: 'Measure bathroom', projectId: 'proj-1' },
       { title: 'Get quotes', projectId: 'proj-1' },

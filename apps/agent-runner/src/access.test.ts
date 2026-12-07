@@ -115,6 +115,16 @@ describe('prompts', () => {
     expect(buildFirstPrompt({ taskId: 't', taskTitle: 'Отпуск', taskDescription: '' }, [access()])).toContain('remote')
     expect(buildProvisionPrompt({ taskTitle: 'Подключить доступ: Remote', taskDescription: 'Сервис: Remote' })).toContain('Remote')
   })
+
+  it('tells the agent whether the task is fresh from the inbox or was handed over from a list', () => {
+    const task = { taskId: 't', taskTitle: 'Отпуск', taskDescription: '' }
+    expect(buildFirstPrompt(task)).toContain('# Задача из Inbox')
+    expect(buildFirstPrompt({ ...task, taskStatus: 'inbox' })).toContain('Разбери эту задачу')
+    const handed = buildFirstPrompt({ ...task, taskStatus: 'next' })
+    expect(handed).toContain('«Следующие» — пользователь поручил её тебе')
+    expect(handed).toContain('Выполни эту задачу')
+    expect(buildFirstPrompt({ ...task, taskStatus: 'waiting' })).toContain('случилось ли это')
+  })
 })
 
 describe('turn outcome', () => {
@@ -215,6 +225,19 @@ describe('an access ai-service provides itself (Telegram)', () => {
     expect(outwardReason('Bash', { command: sendCmd }, ctx)).toContain('Telegram')
     expect(outwardReason('Bash', { command: 'curl -s "$AI_SERVICE_URL/v1/telegram/chats?limit=30"' }, ctx)).toBeNull()
     expect(outwardReason('Bash', { command: 'curl -s -G "$AI_SERVICE_URL/v1/telegram/search" --data-urlencode "q=счёт"' }, ctx)).toBeNull()
+  })
+
+  it('holds posting to Slack back the same way, and installs its skill', () => {
+    const slack = access({ name: 'slack', scope: 'write', hosts: [], envVars: [], skill: 'slack' })
+    const ctx = guardContextOf([slack])
+    const post = 'curl -s -X POST -H "Authorization: Bearer $AI_SERVICE_TOKEN" --data-binary @- "$AI_SERVICE_URL/v1/slack/send"'
+    expect(outwardReason('Bash', { command: post }, ctx)).toContain('Slack')
+    expect(outwardReason('Bash', { command: 'curl -s "$AI_SERVICE_URL/v1/slack/workspaces"' }, ctx)).toBeNull()
+    expect(outwardReason('Bash', { command: 'curl -s -G "$AI_SERVICE_URL/v1/slack/conversations" --data-urlencode "team=T0ACME0001" --data-urlencode "q=design"' }, ctx)).toBeNull()
+
+    const skills = join(dir, 'skills-slack')
+    installBundledSkills([slack], new Set<string>(), undefined, skills)
+    expect(readFileSync(join(skills, 'slack', 'SKILL.md'), 'utf8')).toContain('name: slack')
   })
 
   it('installs the bundled skill while the access is active, and again after a re-grant', async () => {

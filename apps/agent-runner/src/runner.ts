@@ -682,8 +682,12 @@ export function startRunner(api: RunsApi, cfg: RunnerConfig, log: Log = (m) => c
     }
   }
 
+  let claiming = false
   const tick = async () => {
-    if (stopped) return
+    // One claim at a time: while the service answers slowly, overlapping ticks each saw
+    // the same free capacity and together started more runs than the limit.
+    if (stopped || claiming) return
+    claiming = true
     try {
       // Claim even at zero capacity: it is also the "runner is alive" ping.
       const { items, overBudget, accesses = [], publicUrl = '' } = await api.claim(cfg.name, Math.max(0, cfg.concurrency - active.size))
@@ -711,6 +715,8 @@ export function startRunner(api: RunsApi, cfg: RunnerConfig, log: Log = (m) => c
       const message = (err as Error).message
       if (message !== lastError) log(`claim failed: ${message}`) // log once per distinct failure
       lastError = message
+    } finally {
+      claiming = false
     }
   }
 

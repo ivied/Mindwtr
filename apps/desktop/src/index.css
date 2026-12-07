@@ -513,6 +513,24 @@
     }
   }
 
+  /* Phones and touch screens have no hover: the narrow-card actions stay in the row, always visible. */
+  @media (hover: none), (max-width: 767px) {
+    @container (max-width: 560px) {
+      .task-item-display__main {
+        width: auto;
+      }
+
+      .task-item-display__actions {
+        max-width: none;
+        position: relative;
+        right: auto;
+        top: auto;
+        opacity: 1;
+        pointer-events: auto;
+      }
+    }
+  }
+
   @container (max-width: 720px) {
     .project-details-header__content {
       align-items: stretch;

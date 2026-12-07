@@ -44,9 +44,12 @@ import type { OnboardingExtractor } from '../memory/onboarding-extractor'
 import type { MindwtrClient } from '../api/mindwtr-client'
 import { getThreadRegistry } from '../threads/registry'
 import { mountAgentRunsRoutes, type AgentRunsHttpDeps } from '../agent-runs/routes'
+import { bearerOf, mountWebAuthRoutes, sameSecret, type ForwardOptions, type WebAuthDeps } from '../web-auth/routes'
 import type { RecordingSessionStore } from '../recording/store'
 import type { HealthReport } from '../status/health'
 import type { FocusContextAssembler, MemoryStore, HybridRetriever, IngestService } from '../memory'
+import type { ChatScope } from '../memory/chat-scope'
+import type { CircleBuilder } from '../memory/circle-builder'
 import type { ProceduralStore, AppliesTo } from '../memory/procedural'
 
 const MAX_TEXT_LENGTH = 10_000
@@ -158,6 +161,10 @@ export interface HttpServerConfig {
   onboarding?: OnboardingHttpDeps | null
   /** Optional memory module deps — when set, exposes GET /v1/memory/* routes. */
   memory?: MemoryHttpDeps | null
+  /** Which Telegram groups are the user's own; when set, /v1/context/search leaves the rest out by default. */
+  chatScope?: ChatScope | null
+  /** Builds the circle from the user's conversations; when set, exposes /v1/circle-build. */
+  circleBuilder?: CircleBuilder | null
   /** Optional procedural memory — when set, exposes GET/POST /v1/procedural/* (FR88 review API). */
   procedural?: ProceduralHttpDeps | null
   /** Optional recording-session store — exposes /v1/recordings/* (Phase 2). */
@@ -194,10 +201,24 @@ export interface HttpServerConfig {
   /** Optional agent runs (full agent per inbox item) — exposes /v1/agent-runs/*
    *  for the Inbox UI and for the host runner (apps/agent-runner). */
   agentRuns?: AgentRunsHttpDeps | null
+  /**
+   * Gateway mode: serve /health and the agent-runs routes here and pass every
+   * other request to the full service at this address (see gateway.ts).
+   */
+  proxyTo?: string
+  /**
+   * Optional sign-in for the web app (see web-auth/routes.ts). When set, a
+   * session token is accepted on /v1/* next to `authToken`, and /auth/* and
+   * /cloud/* are served here.
+   */
+  webAuth?: WebAuthDeps | null
 }
 
 export function createHttpServer(config: HttpServerConfig) {
   const app = new Hono()
+
+  // Liveness of this process alone; /health below also reports what it depends on.
+  app.get('/healthz', (c) => c.json({ ok: true }))
 
   app.get('/health', async (c) => {
     if (!config.healthMonitor) return c.json({ ok: true })
@@ -226,7 +247,32 @@ export function createHttpServer(config: HttpServerConfig) {
     })
   )
 
-  app.use('/v1/*', bearerAuth({ token: config.authToken }))
+  // Requests let in by a web session rather than by the service token. The
+  // full service knows only the token, so these are passed on with it.
+  const viaSession = new WeakSet<Request>()
+  const webAuth = config.webAuth ?? null
+  if (webAuth) {
+    mountWebAuthRoutes(app, webAuth, { corsOrigins, forward })
+    app.use('/v1/*', async (c, next) => {
+      const token = bearerOf(c.req.raw)
+      if (token && sameSecret(token, config.authToken)) return next()
+      if (token && webAuth.sessions.verify(token)) {
+        viaSession.add(c.req.raw)
+        return next()
+      }
+      return c.json({ error: 'unauthorized' }, 401, { 'WWW-Authenticate': 'Bearer' })
+    })
+  } else {
+    app.use('/v1/*', bearerAuth({ token: config.authToken }))
+  }
+
+  if (config.proxyTo) {
+    if (config.agentRuns) mountAgentRunsRoutes(app, config.agentRuns)
+    app.all('*', (c) =>
+      forward(c.req.raw, config.proxyTo!, viaSession.has(c.req.raw) ? { authorization: `Bearer ${config.authToken}` } : undefined)
+    )
+    return finish()
+  }
 
   // Control Center dashboard aggregator (Phase 2). One read-only call that
   // bundles health + memory + procedural + recording + per-source arrivals so
@@ -242,7 +288,7 @@ export function createHttpServer(config: HttpServerConfig) {
       ? {
           events: mem.countEvents(),
           facts: mem.countFacts(),
-          activeFacts: mem.allActiveFacts(1000).length,
+          activeFacts: mem.countActiveFacts(),
           eventsToday: mem.countEventsSince(startOfDay.toISOString()),
           latestEventAt: mem.latestEventIngestedAt(),
         }
@@ -380,10 +426,14 @@ export function createHttpServer(config: HttpServerConfig) {
   // the commitment batcher, which paces them like normal traffic. Idempotent:
   // re-invoking skips captures that gained a proposal since the last run
   // (not-actionable verdicts leave no trace and will be re-judged).
+  // `from`/`to` bound when the capture was stored; `capturedSince` also leaves
+  // out messages written before that moment — a source that came back after a
+  // long silence stores months of old messages in one go, and those should not
+  // come back as fresh cards.
   if (config.backfill) {
     const backfill = config.backfill
     app.post('/v1/backfill/proposals', async (c) => {
-      let body: { from?: string; to?: string; dryRun?: boolean; limit?: number }
+      let body: { from?: string; to?: string; capturedSince?: string; dryRun?: boolean; limit?: number }
       try {
         body = await c.req.json()
       } catch {
@@ -398,6 +448,11 @@ export function createHttpServer(config: HttpServerConfig) {
         new Date(from).toISOString(),
         new Date(to).toISOString()
       )
+      if (body.capturedSince !== undefined) {
+        const since = Date.parse(body.capturedSince)
+        if (!Number.isFinite(since)) return c.json({ error: 'capturedSince must be an ISO timestamp' }, 400)
+        records = records.filter((r) => Date.parse(r.capturedAt) >= since)
+      }
       if (body.limit && body.limit > 0) records = records.slice(0, body.limit)
       if (!body.dryRun) {
         for (const record of records) backfill.enqueue(record)
@@ -416,6 +471,25 @@ export function createHttpServer(config: HttpServerConfig) {
     app.get('/v1/backfill/proposals', (c) => c.json({ pending: backfill.pending() }))
   }
 
+  // The circle builder: reads the user's conversations and drafts who is who.
+  // A run takes minutes to an hour, so POST starts it and GET reports on it.
+  app.get('/v1/circle-build', (c) => {
+    if (!config.circleBuilder) return c.json({ error: 'circle builder is not configured' }, 503)
+    return c.json({ status: config.circleBuilder.status() })
+  })
+  app.post('/v1/circle-build', async (c) => {
+    const builder = config.circleBuilder
+    if (!builder) return c.json({ error: 'circle builder is not configured' }, 503)
+    if (builder.status().state === 'running') return c.json({ status: builder.status(), started: false })
+    const body = ((await c.req.json().catch(() => ({}))) ?? {}) as { limit?: unknown; only?: unknown; force?: unknown }
+    void builder.start({
+      limit: Number.isInteger(body.limit) && (body.limit as number) > 0 ? (body.limit as number) : undefined,
+      only: Array.isArray(body.only) ? body.only.filter((s): s is string => typeof s === 'string') : undefined,
+      force: body.force === true,
+    })
+    return c.json({ status: builder.status(), started: true })
+  })
+
   app.get('/v1/context/search', async (c) => {
     if (!config.contextStore) {
       return c.json({ error: 'Context Store not configured' }, 503)
@@ -423,12 +497,22 @@ export function createHttpServer(config: HttpServerConfig) {
     const query = c.req.query('q')
     if (!query) return c.json({ error: 'q is required' }, 400)
     const topK = Number(c.req.query('topK') ?? 10)
+    // By default only the user's own conversations: Telegram groups they just
+    // read (marketplaces, job boards) are searched with scope=all.
+    const scope = c.req.query('scope') === 'all' || !config.chatScope ? 'all' : 'own'
 
     try {
-      const hits = await config.contextStore.retrieve(query, { topK })
+      let hits = await config.contextStore.retrieve(query, { topK: scope === 'own' ? topK * 5 : topK })
+      if (scope === 'own') {
+        const own = new Set(await config.chatScope!.ownChatIds())
+        hits = hits
+          .filter((h) => h.capture.sourceChannel !== 'telegram_group' || own.has(Number((h.capture.sourceMeta as { chatId?: unknown } | null)?.chatId)))
+          .slice(0, topK)
+      }
       return c.json({
         query,
         topK,
+        scope,
         size: config.contextStore.size(),
         hits: hits.map((h) => ({
           id: h.capture.id,
@@ -500,17 +584,62 @@ export function createHttpServer(config: HttpServerConfig) {
     })
   }
 
-  return {
-    serve(): { stop: () => void } {
-      const server = Bun.serve({
-        port: config.port,
-        fetch: app.fetch,
-      })
-      return {
-        stop: () => server.stop(),
-      }
-    },
-    handler: app.fetch,
+  return finish()
+
+  function finish() {
+    return {
+      serve(): { stop: () => void } {
+        const server = Bun.serve({
+          port: config.port,
+          fetch: app.fetch,
+          // A forwarded request may wait on the full service for a while.
+          ...(config.proxyTo ? { idleTimeout: 150 } : {}),
+        })
+        return {
+          stop: () => server.stop(),
+        }
+      },
+      handler: app.fetch,
+    }
+  }
+}
+
+const FORWARD_TIMEOUT_MS = 120_000
+/** Headers that describe one hop, or that this server sets itself. */
+const HOP_HEADERS = ['connection', 'keep-alive', 'transfer-encoding', 'content-length', 'content-encoding', 'host']
+
+/** Pass a request to another service (the full service, the task cloud) and hand its answer back unchanged. */
+export async function forward(request: Request, target: string, options: ForwardOptions = {}): Promise<Response> {
+  const from = new URL(request.url)
+  const headers = new Headers(request.headers)
+  for (const name of HOP_HEADERS) if (!(options.keepBodyEncoding && name === 'content-encoding')) headers.delete(name)
+  if (options.authorization) headers.set('authorization', options.authorization)
+  const prefix = options.stripPrefix
+  const path = prefix && from.pathname.startsWith(`${prefix}/`) ? from.pathname.slice(prefix.length) : from.pathname
+  const hasBody = request.method !== 'GET' && request.method !== 'HEAD'
+  try {
+    const answer = await fetch(`${target.replace(/\/$/, '')}${path}${from.search}`, {
+      method: request.method,
+      headers,
+      body: hasBody ? await request.arrayBuffer() : undefined,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(FORWARD_TIMEOUT_MS),
+    })
+    const out = new Headers(answer.headers)
+    for (const name of HOP_HEADERS) out.delete(name)
+    // A HEAD answer has no body to measure: its length is the one thing the
+    // caller asked for, so it is passed on as the target reported it.
+    const length = answer.headers.get('content-length')
+    if (request.method === 'HEAD' && length && !answer.headers.get('content-encoding')) out.set('content-length', length)
+    // CORS is answered here; two sets of these headers confuse browsers.
+    for (const name of [...out.keys()]) if (name.startsWith('access-control-')) out.delete(name)
+    return new Response(answer.body, { status: answer.status, headers: out })
+  } catch (err) {
+    const timedOut = (err as Error).name === 'TimeoutError'
+    return Response.json(
+      { error: timedOut ? 'the service did not answer in time' : 'the service is not reachable', detail: (err as Error).message },
+      { status: timedOut ? 504 : 502 }
+    )
   }
 }
 
@@ -1098,7 +1227,7 @@ function mountMemoryRoutes(app: Hono, deps: MemoryHttpDeps): void {
     return c.json({
       events: deps.store.countEvents(),
       facts: deps.store.countFacts(),
-      activeFacts: deps.store.allActiveFacts(1000).length,
+      activeFacts: deps.store.countActiveFacts(),
       recentDailySummaries: deps.store.recentDailySummaries(30).length,
       vecAvailable: deps.store.vecAvailable,
     })
@@ -1110,17 +1239,23 @@ function mountMemoryRoutes(app: Hono, deps: MemoryHttpDeps): void {
     const limit = Number(c.req.query('limit') ?? 10)
     const withinDays = c.req.query('days') ? Number(c.req.query('days')) : undefined
     const entitySlugs = c.req.query('entities')?.split(',').map((s) => s.trim()).filter(Boolean)
+    // Same default as /v1/context/search: the user's own conversations.
+    const scope = c.req.query('scope') === 'all' ? 'all' : 'own'
 
     try {
-      const hits = await deps.retriever.retrieve({ query, limit, withinDays, entitySlugs })
+      const hits = await deps.retriever.retrieve({ query, limit, withinDays, entitySlugs, scope })
       return c.json({
         query,
+        scope,
         hits: hits.map((h) => ({
           id: h.id,
           ts: h.ts,
           source: h.source,
           app: h.app,
           title: h.title,
+          // Which conversation the message is from, when the source has one.
+          chat: typeof h.meta?.chatTitle === 'string' ? h.meta.chatTitle : undefined,
+          chatId: typeof h.meta?.chatId === 'number' ? h.meta.chatId : undefined,
           excerpt: h.body.slice(0, 240),
           score: h.score,
           ranks: h.ranks,

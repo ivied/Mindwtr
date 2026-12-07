@@ -28,6 +28,7 @@ const SHELL_RULES: ShellRule[] = [
   // The user's own account through ai-service. The server checks the approval
   // itself; this only tells the agent so before it tries.
   { re: /\/v1\/telegram\/send\b/, why: 'отправка сообщения в Telegram от имени пользователя' },
+  { re: /\/v1\/slack\/send\b/, why: 'отправка сообщения в Slack от имени пользователя' },
   { re: /\b(sendmail|mail\s+-s|msmtp)\b/, why: 'отправка письма' },
   { re: /\bosascript\b[\s\S]*\b(send|make new outgoing message)\b/i, why: 'отправка через приложение macOS' },
   { re: /\b(npm|bun|pnpm|yarn)\s+publish\b/, why: 'публикация пакета' },

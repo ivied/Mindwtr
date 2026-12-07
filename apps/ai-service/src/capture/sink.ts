@@ -26,15 +26,27 @@ function isPull(item: CapturedItem): boolean {
   return PULL_CHANNELS.has(item.sourceChannel)
 }
 
-// Slack and the Telegram user-account feed arrive in high volume — route them
-// through the time-windowed batcher so the LLM runs on a cadence instead of
-// per message. Screen/audio stay on the immediate path (they're low-rate and
-// want reactivity, e.g. recording sessions).
+/**
+ * Mail from the bulk tabs (promotions, social, forums) and deleted mail: kept
+ * so that memory and search know it exists, but nobody looks for tasks or
+ * facts in it — that would be an LLM call per advertisement.
+ */
+function isReferenceOnlyMail(item: CapturedItem): boolean {
+  if (item.sourceChannel !== 'email') return false
+  const meta = item.sourceMeta ?? {}
+  return meta.bulk === true || meta.trashed === true
+}
+
+// Slack, the Telegram user-account feed and mail arrive in high volume — route
+// them through the time-windowed batcher so the LLM runs on a cadence instead
+// of per message. Screen/audio stay on the immediate path (they're low-rate
+// and want reactivity, e.g. recording sessions).
 const BATCHED_CHANNELS = new Set<CapturedItem['sourceChannel']>([
   'slack_dm',
   'slack_channel',
   'telegram_user_dm',
   'telegram_group',
+  'email',
 ])
 
 /**
@@ -104,6 +116,7 @@ export function createCaptureSink(deps: CaptureSinkDeps) {
           url,
           body: captured.text,
           meta,
+          skipExtraction: isReferenceOnlyMail(item),
         })
         .catch((err) =>
           console.error(`[sink] memory ingest failed for ${captured.id}:`, err)
@@ -114,7 +127,7 @@ export function createCaptureSink(deps: CaptureSinkDeps) {
     //    Batched channels (Slack) enqueue for a periodic drain; everything else
     //    runs immediately. Inbox proposals are written by the pipeline either way.
     if (isPull(item) || options.contextOnly) {
-      if (isPull(item) && storedRecord) {
+      if (isPull(item) && storedRecord && !isReferenceOnlyMail(item)) {
         const record = storedRecord
         if (BATCHED_CHANNELS.has(item.sourceChannel) && deps.commitmentBatcher) {
           deps.commitmentBatcher.enqueue(record)

@@ -7,11 +7,12 @@
  * Inbox zone stays hidden.
  */
 
+import { aiServiceToken } from './web-session';
+
 const BASE_URL = String(import.meta.env.VITE_AI_SERVICE_URL ?? '').replace(/\/$/, '');
-const TOKEN = String(import.meta.env.VITE_AI_SERVICE_TOKEN ?? '').trim();
 
 export function isAgentRunsAvailable(): boolean {
-    return Boolean(BASE_URL && TOKEN);
+    return Boolean(BASE_URL && aiServiceToken());
 }
 
 export type AgentRunState =
@@ -111,6 +112,24 @@ export interface KnowledgeItem {
     createdAt: string;
 }
 
+/**
+ * What the QA reviewer (a second model) made of the run's latest finished turn.
+ * `pending`: being checked, not shown to the user yet; `returned`: sent back to
+ * the agent; `flagged`: it would have been sent back again, but the limit was
+ * reached — the critical items are for the user.
+ */
+export interface RunReview {
+    status: 'pending' | 'accepted' | 'returned' | 'flagged' | 'failed';
+    /** How many times the run was sent back so far. */
+    rounds: number;
+    model: string | null;
+    at: string | null;
+    startedAt: string | null;
+    critical: string[];
+    notes: string[];
+    error?: string;
+}
+
 export interface AgentRun {
     id: string;
     /** `provision` = a run that connects an access rather than working a task. */
@@ -119,6 +138,14 @@ export interface AgentRun {
     taskId: string;
     taskTitle: string;
     taskDescription: string;
+    /** The task's list when the run was queued (inbox, next, waiting…); absent or null = inbox. */
+    taskStatus?: string | null;
+    /** Who started the run; absent on runs from before this was recorded. */
+    origin?: 'user' | 'inbox' | 'autorun' | 'steward' | null;
+    /** The steward's reason for picking the task. */
+    originNote?: string | null;
+    /** The QA reviewer's view of the latest finished turn; absent or null = never reviewed. */
+    review?: RunReview | null;
     state: AgentRunState;
     sessionId: string | null;
     cwd: string | null;
@@ -128,6 +155,8 @@ export interface AgentRun {
     durationMs: number;
     turnStartedAt: string | null;
     stepCount: number;
+    /** A working run in the list: the latest thing it did, `seq` telling one step from the next. */
+    nowStep?: { seq: number; text: string } | null;
     claimedBy: string | null;
     heartbeatAt: string | null;
     error: string | null;
@@ -156,6 +185,12 @@ export interface AgentRunList {
     dailyQuotaPct?: number;
     /** Why runs that have not started yet are being held back, if they are. */
     hold?: HoldReason | null;
+    /** Task runs closed today, by what their result proposed: the task finished, or went back to the user. */
+    today?: { done: number; returned: number };
+    /** Reviews that ended today: runs the reviewer accepted, and how many times work was sent back. */
+    reviewsToday?: { accepted: number; returned: number };
+    /** How long an agent usually works on a task, from the latest finished runs; null when there are too few. */
+    usualRunMs?: number | null;
     runnerSeenAt: string | null;
     accesses: AgentAccess[];
     /** Server clock — elapsed timers are computed against it, not the local clock. */
@@ -165,10 +200,10 @@ export interface AgentRunList {
 export type ReplyKind = 'answer' | 'approve' | 'reject' | 'message' | 'resume';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-    if (!BASE_URL || !TOKEN) throw new Error('AI Service не настроен (VITE_AI_SERVICE_URL / TOKEN)');
+    if (!BASE_URL || !aiServiceToken()) throw new Error('AI Service не настроен (VITE_AI_SERVICE_URL / TOKEN)');
     const res = await fetch(`${BASE_URL}${path}`, {
         ...init,
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}`, ...(init?.headers ?? {}) },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aiServiceToken()}`, ...(init?.headers ?? {}) },
     });
     if (!res.ok) {
         const body = (await res.json().catch(() => null)) as { error?: string } | null;
@@ -272,4 +307,71 @@ export function startProvision(service: string, scope: AccessScope): Promise<{ e
 
 export function revokeAccess(name: string): Promise<{ access: AgentAccess }> {
     return post(`/v1/agent-accesses/${encodeURIComponent(name)}/revoke`);
+}
+
+/** A morning review of one of the user's own Claude Code conversations. */
+export interface SessionReview {
+    sessionId: string;
+    title: string;
+    cwd: string | null;
+    lastActiveAt: string | null;
+    state: 'open' | 'done';
+    summary: string;
+    openItems: string[];
+    nextStep: string;
+    taskId: string | null;
+    taskTitle: string | null;
+    linked: 'auto' | 'created' | null;
+    dismissedAt: string | null;
+    reviewedAt: string;
+}
+
+export function listSessionReviews(all = false): Promise<{ items: SessionReview[] }> {
+    return request(`/v1/session-reviews${all ? '?all=1' : ''}`);
+}
+
+export function dismissSessionReview(sessionId: string): Promise<{ review: SessionReview }> {
+    return post(`/v1/session-reviews/${encodeURIComponent(sessionId)}/dismiss`);
+}
+
+/** Something the steward found broken, or waiting for the user. */
+export interface StewardIssue {
+    key: string;
+    title: string;
+    detail: string;
+    needsUser: boolean;
+    since: string;
+}
+
+export interface StewardAction {
+    at: string;
+    kind: 'start' | 'resume' | 'skip' | 'note';
+    title: string;
+    text: string;
+    taskId?: string;
+    runId?: string;
+}
+
+/** The latest pass of the steward (apps/agent-runner/src/steward.ts). */
+export interface StewardReport {
+    at: string;
+    nextAt: string;
+    model: { name: string | null; fallback: boolean; called: boolean };
+    quota: { weekPct: number | null; modelPct: number | null; todayPct: number | null; dailyLimitPct: number | null };
+    issues: StewardIssue[];
+    today: {
+        started: Array<{ taskId: string; title: string; why: string; at: string }>;
+        resumed: Array<{ runId: string; title: string; count: number; at: string }>;
+        skipped: number;
+    };
+    lastActions: StewardAction[];
+    note: string;
+}
+
+export function getStewardReport(): Promise<{ report: StewardReport | null }> {
+    return request('/v1/steward/report');
+}
+
+export function taskFromSessionReview(sessionId: string): Promise<{ review: SessionReview; taskId: string }> {
+    return post(`/v1/session-reviews/${encodeURIComponent(sessionId)}/task`);
 }

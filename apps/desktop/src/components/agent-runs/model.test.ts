@@ -3,17 +3,24 @@ import type { AgentRun, AgentRunEvent } from '../../lib/agent-runs-client';
 import {
     buildSteps,
     changeRows,
+    decisionQueue,
     elapsedMs,
     formatElapsed,
     laneOf,
     laneOfRun,
     lastSaid,
+    needLabel,
     needsYou,
     nowLine,
     queuedLine,
     resumeCommand,
     runnerOnline,
+    stopKey,
+    taskRunMarks,
+    timeRing,
     usageLine,
+    usualLabel,
+    waitedLabel,
     waitsOnProvision,
 } from './model';
 
@@ -66,6 +73,39 @@ describe('lanes and decision order', () => {
             run({ id: 'q-old', state: 'question', updatedAt: '2026-11-09T11:00:00.000Z' }),
         ]).map((r) => r.id);
         expect(order).toEqual(['q-old', 'q-new', 'confirm', 'done']);
+    });
+
+    it('moves decisions put off for later to the end, until the run stops again', () => {
+        const a = run({ id: 'a', state: 'question', updatedAt: '2026-11-09T11:00:00.000Z' });
+        const b = run({ id: 'b', state: 'question', updatedAt: '2026-11-09T12:00:00.000Z' });
+        const c = run({ id: 'c', state: 'confirm' });
+        const ids = (later: string[], runs = [a, b, c]) => decisionQueue(runs, later).map((r) => r.id);
+
+        expect(ids([])).toEqual(['a', 'b', 'c']);
+        expect(ids([stopKey(a)])).toEqual(['b', 'c', 'a']);
+        // Put off in the order b, a: they come back in that order.
+        expect(ids([stopKey(b), stopKey(a)])).toEqual(['c', 'b', 'a']);
+        // The run was answered and asked again: it is a new stop, back at the front.
+        const again = { ...a, updatedAt: '2026-11-09T15:00:00.000Z' };
+        expect(ids([stopKey(a)], [again, b, c])).toEqual(['b', 'a', 'c']);
+    });
+});
+
+describe('task cards', () => {
+    it('marks each task with its open run and keeps unchanged marks as they were', () => {
+        const runs = [
+            run({ id: 'a', taskId: 't1', state: 'running' }),
+            run({ id: 'b', taskId: 't2', state: 'question' }),
+            run({ id: 'c', taskId: 't3', state: 'closed' }),
+            run({ id: 'p', taskId: 'access:remote', kind: 'provision', state: 'running' }),
+        ];
+        const first = taskRunMarks(runs);
+        expect([...first.keys()]).toEqual(['t1', 't2']);
+        expect(first.get('t2')).toEqual({ runId: 'b', state: 'question', lane: 'you' });
+
+        const second = taskRunMarks([{ ...runs[0]!, stepCount: 5 }, { ...runs[1]!, state: 'running' }], first);
+        expect(second.get('t1')).toBe(first.get('t1'));
+        expect(second.get('t2')).toEqual({ runId: 'b', state: 'running', lane: 'running' });
     });
 });
 
@@ -136,6 +176,16 @@ describe('timers', () => {
         expect(formatElapsed(3_725_000)).toBe('1:02:05');
     });
 
+    it('fills the time ring up to the usual working time and starts a second lap past it', () => {
+        expect(timeRing(90_000, 360_000)).toEqual({ part: 0.25, over: false });
+        expect(timeRing(360_000, 360_000)).toEqual({ part: 1, over: false });
+        expect(timeRing(540_000, 360_000)).toEqual({ part: 0.5, over: true });
+        expect(timeRing(3_600_000, 360_000)).toEqual({ part: 1, over: true });
+        expect(timeRing(90_000, 0)).toEqual({ part: 0, over: false });
+        expect(usualLabel(372_000)).toBe('обычно около 6 мин');
+        expect(usualLabel(20_000)).toBe('обычно около 1 мин');
+    });
+
     it('treats a runner that stopped polling as offline', () => {
         const now = Date.parse('2026-11-09T12:01:00.000Z');
         expect(runnerOnline('2026-11-09T12:00:50.000Z', now)).toBe(true);
@@ -199,10 +249,38 @@ describe('collapsed line and result rows', () => {
             ['Контексты', '@покупки'],
         ]);
         expect(changeRows(run())).toEqual([]);
+        // A task handed over from a list: the row names that list, and no row when the status stays.
+        const handed = { ...r, taskStatus: 'next' };
+        expect(changeRows(handed)[0]).toEqual(['Статус', 'Следующие → Ожидание']);
+        expect(changeRows({ ...handed, taskStatus: 'waiting' })).toEqual([['Контексты', '@покупки']]);
     });
 
     it('builds the terminal command from the session and its directory', () => {
         expect(resumeCommand(run())).toBeNull();
         expect(resumeCommand(run({ sessionId: 'abc', cwd: '/Users/me' }))).toBe('cd /Users/me && claude --resume abc');
+    });
+});
+
+describe('overview row of a parked run', () => {
+    it('names what the run needs in a word or two', () => {
+        expect(needLabel(run({ state: 'question', pending: { kind: 'question', question: 'Какой?', options: [] } }))).toBe('вопрос');
+        expect(needLabel(run({ state: 'question', pending: { kind: 'secret', name: 'crm', label: 'Ключ CRM', hint: '', url: '' } }))).toBe('нужен ключ');
+        expect(
+            needLabel(run({ state: 'confirm', pending: { kind: 'access', service: 'crm', purpose: '', scope: 'read', provisionRunId: null } })),
+        ).toBe('нужен доступ');
+        expect(needLabel(run({ state: 'confirm' }))).toBe('просит подтвердить');
+        expect(needLabel(run({ state: 'done' }))).toBe('готово');
+    });
+
+    it('says how long the run has been waiting', () => {
+        const at = (min: number) => Date.parse('2026-11-09T12:00:00.000Z') + min * 60_000;
+        const parked = run({ state: 'question' });
+        expect(waitedLabel(parked, at(0.5))).toBe('только что');
+        expect(waitedLabel(parked, at(12))).toBe('ждёт 12 мин');
+        expect(waitedLabel(parked, at(120))).toBe('ждёт 2 ч');
+        expect(waitedLabel(parked, at(190))).toBe('ждёт 3 ч 10 мин');
+        expect(waitedLabel(parked, at(60 * 50))).toBe('ждёт 2 дн');
+        // A client clock behind the server never shows a negative wait.
+        expect(waitedLabel(parked, at(-3))).toBe('только что');
     });
 });

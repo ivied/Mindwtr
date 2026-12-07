@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { ArrowUpDown, CheckSquare, ChevronDown, ChevronsUpDown, List, SlidersHorizontal } from 'lucide-react';
 import { cn } from '../../../lib/utils';
 import type { TaskSortBy } from '@mindwtr/core';
@@ -50,6 +51,12 @@ export function ListHeader({
     onToggleDensity,
     t,
 }: ListHeaderProps) {
+    // Phone only: the controls row stays folded behind one button until asked for.
+    const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
+    const viewOptionsLabel = (() => {
+        const value = t('taskEdit.tab.view');
+        return value === 'taskEdit.tab.view' ? 'View' : value;
+    })();
     const densityTitle = (() => {
         const value = t('list.density');
         return value === 'list.density' ? 'Density' : value;
@@ -119,6 +126,7 @@ export function ListHeader({
 
     return (
         <header className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
+            <div className="flex min-w-0 items-start justify-between gap-2">
             <div className="min-w-0 space-y-1">
                 <h2 className="truncate text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
                     {title}
@@ -138,8 +146,31 @@ export function ListHeader({
                     )}
                 </div>
             </div>
+                <button
+                    type="button"
+                    onClick={() => setMobileControlsOpen((open) => !open)}
+                    aria-expanded={mobileControlsOpen}
+                    aria-controls="list-header-controls"
+                    aria-label={viewOptionsLabel}
+                    title={viewOptionsLabel}
+                    data-list-view-options-toggle
+                    className={cn(
+                        controlBaseClass,
+                        "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg md:hidden",
+                        mobileControlsOpen || selectionMode ? controlActiveClass : controlMutedClass
+                    )}
+                >
+                    <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+                </button>
+            </div>
 
-            <div className="flex flex-wrap items-center gap-2 xl:justify-end">
+            <div
+                id="list-header-controls"
+                className={cn(
+                    "flex flex-wrap items-center gap-2 xl:justify-end",
+                    !mobileControlsOpen && "max-md:hidden"
+                )}
+            >
                 <button
                     type="button"
                     onClick={onToggleSelection}

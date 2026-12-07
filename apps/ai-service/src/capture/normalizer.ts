@@ -16,6 +16,7 @@ export interface CapturedItem {
     | 'slack_dm'
     | 'slack_channel'
     | 'notion_page'
+    | 'email'
     | 'screen_capture'
     | 'audio_capture'
   /** Original message type */
@@ -40,6 +41,7 @@ export const PULL_CHANNELS = new Set<CapturedItem['sourceChannel']>([
   'slack_channel',
   'telegram_user_dm',
   'telegram_group',
+  'email',
 ])
 
 export interface TaskSuggestion {

@@ -5,6 +5,7 @@ export type DesktopViewId =
     | 'someday'
     | 'reference'
     | 'waiting'
+    | 'ai-agent'
     | 'done'
     | 'calendar'
     | 'board'

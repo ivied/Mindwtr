@@ -8,16 +8,20 @@ import type { Channel } from './channels/types'
 import { SlackChannel } from './channels/slack'
 import { NotionChannel } from './channels/notion'
 import { TelegramUserChannel } from './channels/telegram-user'
+import { GmailChannel } from './channels/gmail'
+import { gmailSettingsFile, loadGmailSettings } from './channels/gmail-auth'
 import { FileStateStore, channelStateFile } from './channels/state-store'
 import { SlackSessionStore, slackSessionFile } from './channels/slack-session-store'
 import { ContextStore } from './context-store/store'
 import { OpenAIEmbeddings } from './context-store/embeddings'
+import { pruneEventVectors } from './context-store/vec-maintenance'
 import { ProposalStore } from './proposal-store/store'
 import { ProposalApplier } from './proposal-store/apply'
 import { CommentHandler } from './proposal-store/comment-handler'
 import { TaskChangeProcessor } from './proposal-store/task-change-processor'
 import { ProposalExpiryJob } from './proposal-store/expiry'
 import { DoneSweeper, judgeProposalDone, type CardVerdict } from './proposal-store/done-audit'
+import { AnsweredSweeper } from './proposal-store/answered-sweep'
 import { MuteRuleStore } from './proposal-store/mute-rules'
 import type { ProposalRecord } from './proposal-store/types'
 import { Proposer } from './commitment/proposer'
@@ -36,6 +40,10 @@ import { denyConfigFromEnv } from './commitment/source-deny'
 import { MindwtrInboxTitles } from './commitment/inbox-titles'
 import { AgentRunStore } from './agent-runs/store'
 import { TELEGRAM_ACCESS } from './agent-runs/telegram-routes'
+import { SLACK_ACCESS } from './agent-runs/slack-routes'
+import { assistantAccess, assistantChat } from './agent-runs/assistant-routes'
+import { SessionStore } from './agent-runs/session-routes'
+import { SessionReviewStore } from './agent-runs/session-review-routes'
 import { WikiPersonsProvider } from './wiki/persons-reader'
 import { WikiGlossaryProvider, MemoryExpansionSource } from './wiki/glossary-reader'
 import { GlossaryStore, GlossaryStoreSource } from './wiki/glossary-store'
@@ -54,8 +62,11 @@ import {
 } from './memory'
 import { SlugCanonicalizer } from './memory/slug-canonicalizer'
 import { EntityRegistryStore } from './memory/entity-registry-store'
-import { TaskContextAssembler, entitiesInText, renderTaskContext, slugOf, type KnownEntity } from './memory/task-context'
-import type { AgentRunsMemory } from './agent-runs/types'
+import { buildAgentRunsMemory } from './agent-runs/memory-wiring'
+import { ChatScope } from './memory/chat-scope'
+import { CircleStore } from './memory/circle'
+import { CircleBuilder } from './memory/circle-builder'
+import { SlackCircleSource, TelegramCircleSource, knownPeopleFrom } from './memory/circle-sources'
 import { EntityRegistrar } from './memory/entity-registrar'
 import { EntityPipeline } from './memory/entity-pipeline'
 import { LlmPublisher } from './status/llm-publisher'
@@ -112,6 +123,15 @@ const SLACK_POLL_INTERVAL_MS = Number(process.env.SLACK_POLL_INTERVAL_MS ?? 5 * 
 // workspace; this keeps only the ones that matter. Empty = poll all.
 const SLACK_TEAM_ALLOWLIST = new Set(
   (process.env.SLACK_TEAM_ALLOWLIST ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+)
+// Team IDs where the inbox agents may post as the user, each message behind
+// their approval (agent-runs/slack-routes.ts). Empty = the agents get no Slack
+// routes at all. A team listed here has to be polled too.
+const SLACK_SEND_TEAMS = new Set(
+  (process.env.SLACK_SEND_TEAMS ?? '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean)
@@ -224,6 +244,7 @@ const proposalStore = new ProposalStore(contextStore.rawDb)
 // INBOX_AGENT_AUTORUN=true a new inbox task gets an agent run INSTEAD of the
 // Enricher suggestion; otherwise runs start only from the UI.
 const agentRunStore = new AgentRunStore(contextStore.rawDb)
+const agentSessionStore = new SessionStore(contextStore.rawDb)
 const INBOX_AGENT_AUTORUN = process.env.INBOX_AGENT_AUTORUN === 'true'
 // The daily cap is a share of the weekly subscription quota (the runner measures
 // it per turn). Empty/unset → 10%; explicit 0 = no cap.
@@ -244,7 +265,7 @@ const autorunAgent = (taskId: string, title: string, description: string, status
   if (!INBOX_AGENT_AUTORUN) return false
   if (status && status !== 'inbox') return false
   if (!title.trim()) return false
-  agentRunStore.enqueue({ taskId, taskTitle: title, taskDescription: description })
+  agentRunStore.enqueue({ taskId, taskTitle: title, taskDescription: description, origin: 'autorun' })
   return true
 }
 const proposalApplier = new ProposalApplier(proposalStore, mindwtr)
@@ -266,47 +287,19 @@ const memoryStore = new MemoryStore({
   db: contextStore.rawDb,
   vecAvailable: contextStore.hasVectorSearch,
 })
-const memoryRetriever = new HybridRetriever(memoryStore, embeddings)
+// Which Telegram groups the user takes part in; searches made for agents
+// leave out the ones they only read.
+const chatScope = new ChatScope(contextStore.rawDb)
+void chatScope.ownChatIds() // the first pass takes seconds: start it before anyone searches
+const memoryRetriever = new HybridRetriever(memoryStore, embeddings, chatScope)
 
 // Memory as agent runs see it: facts picked for a task, plus the facts the
 // user confirmed (which outrank everything inferred from captured events).
-const agentRunsMemory: AgentRunsMemory = (() => {
-  const registry = new EntityRegistryStore(contextStore.rawDb)
-  let cache: { at: number; entities: KnownEntity[] } = { at: 0, entities: [] }
-  const entities = (): KnownEntity[] => {
-    if (Date.now() - cache.at > 60_000) {
-      cache = {
-        at: Date.now(),
-        entities: registry.list(0, 10_000).map((e) => ({ slug: e.slug, name: e.name, type: e.type, aliases: e.aliases, mentionCount: e.mentionCount })),
-      }
-    }
-    return cache.entities
-  }
-  const assembler = new TaskContextAssembler({
-    store: memoryStore,
-    entities,
-    searchEvents: (query, limit, withinDays) => memoryRetriever.retrieve({ query, limit, withinDays }),
-  })
-  const item = (f: { id: number; statement: string; entitySlug: string | null; createdAt: string }) => ({
-    id: f.id,
-    statement: f.statement,
-    entity: f.entitySlug,
-    createdAt: f.createdAt,
-  })
-  return {
-    taskContext: async (text) => renderTaskContext(await assembler.assemble(text)),
-    list: () => memoryStore.allVerifiedFacts().map(item),
-    save: (statement, entity) => {
-      // File it under the entity the registry already knows by that name, so
-      // it surfaces whichever spelling a later task uses.
-      const slug = entity ? (entitiesInText(entity, entities())[0]?.slug ?? slugOf(entity)) : null
-      return item(
-        memoryStore.insertFact({ statement, entitySlug: slug || null, factType: 'rule', validFrom: new Date().toISOString(), confidence: 1, origin: 'user' })
-      )
-    },
-    remove: (id) => memoryStore.closeFact(id, new Date().toISOString()),
-  }
-})()
+const agentRunsMemory = buildAgentRunsMemory({
+  db: contextStore.rawDb,
+  store: memoryStore,
+  searchEvents: (query, limit, withinDays) => memoryRetriever.retrieve({ query, limit, withinDays, scope: 'own' }),
+})
 // Glossary decoder ring — non-person entities (project codenames, acronyms,
 // internal terms) from the capture-wiki, decoded via the memory module's
 // active facts. Feeds a KNOWN_GLOSSARY block into Proposer + Enricher so
@@ -362,14 +355,19 @@ let commitmentPipeline: CommitmentPipeline | null = null
 let commentHandler: CommentHandler | null = null
 let onboardingExtractor: OnboardingExtractor | null = null
 let doneSweeper: DoneSweeper | null = null
+let answeredSweeper: AnsweredSweeper | null = null
 let doneJudge: ((p: ProposalRecord, hint?: string) => Promise<CardVerdict | null>) | null = null
+/** 08:00 UTC is five in the morning in Buenos Aires. */
+const CIRCLE_BUILD_HOUR_UTC = Number(process.env.CIRCLE_BUILD_HOUR_UTC ?? 8)
+/** The model client, for the circle builder, which is put together once the channels exist. */
+let circleLlm: LLMClient | null = null
 if (LLM_BASE_URL && LLM_API_KEY) {
-  const llm = new LLMClient(LLM_BASE_URL, LLM_API_KEY, {
+  const llm = (circleLlm = new LLMClient(LLM_BASE_URL, LLM_API_KEY, {
     opus: LLM_MODEL_OPUS,
     sonnet: LLM_MODEL_SONNET,
     fallbackOpus: LLM_MODEL_OPUS_FALLBACK || undefined,
     fallbackSonnet: LLM_MODEL_SONNET_FALLBACK || undefined,
-  })
+  }))
   const retriever = new ContextRetriever(contextStore)
 
   // Onboarding/cold-start glossary seeding — uses the cheaper sonnet tier.
@@ -422,6 +420,9 @@ if (LLM_BASE_URL && LLM_API_KEY) {
   // when a fresh capture happens to match a card by title — this lets the
   // user re-check the whole backlog with one click instead.
   doneSweeper = new DoneSweeper({ store: proposalStore, contextStore, llm })
+  // Closes suggestions the user has already answered in the chat they came
+  // from; scheduled next to the expiry job below.
+  answeredSweeper = new AnsweredSweeper({ db: contextStore.rawDb, store: proposalStore, llm })
   // Per-card synchronous variant of the same judge, for the UI's "проверь сам"
   // button (POST /v1/proposals/:id/check-done, optional user hint).
   doneJudge = (p, hint) => judgeProposalDone({ contextStore, llm }, p, 8, hint)
@@ -805,6 +806,7 @@ const capture = createCaptureSink({
 // so we can wire handlers + notifier before main() spins up.
 const bot = createBot(TELEGRAM_BOT_TOKEN, capture, {
   proposals: { store: proposalStore, webBaseUrl: MINDWTR_WEB_URL },
+  silentChatId: () => assistantChat(agentRunStore)?.chatId ?? null,
 })
 
 const proposalNotifier = new ProposalNotifier({
@@ -873,6 +875,7 @@ function buildChannels(): { channels: Channel[]; slack: SlackChannel | null; tel
         pollIntervalMs: SLACK_POLL_INTERVAL_MS,
         teamAllowlist: SLACK_TEAM_ALLOWLIST,
         captureOutgoing,
+        sendTeams: SLACK_SEND_TEAMS,
       },
       (item) => capture(item),
       state
@@ -916,6 +919,34 @@ function buildChannels(): { channels: Channel[]; slack: SlackChannel | null; tel
   return { channels, slack, telegramUser }
 }
 
+/**
+ * The mail channel is switched on by DATA_DIR/gmail.json, which the one-time
+ * `bun run scripts/gmail-login.ts` writes — there is nothing to set in the
+ * environment. No file or no mailbox in it: the channel stays off.
+ */
+async function buildGmailChannel(): Promise<GmailChannel | null> {
+  const settings = await loadGmailSettings(gmailSettingsFile(DATA_DIR))
+  if (!settings.client || settings.accounts.length === 0) return null
+  const captureOutgoing = process.env.CAPTURE_OUTGOING_MESSAGES !== 'false'
+  const channel = new GmailChannel(
+    {
+      client: settings.client,
+      accounts: settings.accounts,
+      pollIntervalMs: settings.pollIntervalMs,
+      query: settings.query,
+      backfillMs: settings.backfillDays ? settings.backfillDays * 24 * 60 * 60 * 1000 : undefined,
+      maxBodyChars: settings.maxBodyChars,
+      captureOutgoing,
+    },
+    (item) => capture(item),
+    new FileStateStore(channelStateFile(DATA_DIR), 'gmail')
+  )
+  console.log(
+    `✉️  Gmail channel enabled (${settings.accounts.length} mailbox(es), read-only, poll every ${settings.pollIntervalMs ?? 5 * 60 * 1000}ms; outgoing ${captureOutgoing ? 'on' : 'off'})`
+  )
+  return channel
+}
+
 async function main() {
   // Wait for Mindwtr Cloud to be ready
   let retries = 10
@@ -939,28 +970,49 @@ async function main() {
     try {
       const purged = contextStore.purgeExpired()
       if (purged > 0) console.log(`🧹 Context Store: purged ${purged} expired captures`)
+      if (contextStore.hasVectorSearch) {
+        const dropped = pruneEventVectors(contextStore.rawDb)
+        if (dropped > 0) console.log(`🧹 Memory: dropped ${dropped} event vectors past the retention window`)
+      }
     } catch (err) {
       console.error('[context-store] purge failed:', err)
     }
   }, 60 * 60 * 1000)
 
-  // Daily Proposal expiry job (default 7-day idle window).
+  // Proposal expiry job: 7 idle days by default, 2 for reply/wait suggestions
+  // (see DEFAULT_EXPIRY_CONFIG). Hourly — the pass is one cheap scan, and a
+  // daily timer never fired on days when the service was restarted.
   const expiryJob = new ProposalExpiryJob(contextStore.rawDb, proposalStore)
   const expiryTimer = setInterval(
     () => {
       try {
         const result = expiryJob.run()
         if (result.expired.length > 0) {
-          console.log(
-            `⏳ Proposals: expired ${result.expired.length}/${result.scanned} pending (idle > 7d)`
-          )
+          console.log(`⏳ Proposals: expired ${result.expired.length}/${result.scanned} pending`)
         }
       } catch (err) {
         console.error('[proposal-expiry] failed:', err)
       }
     },
-    24 * 60 * 60 * 1000
+    60 * 60 * 1000
   )
+
+  // Answered-sweep (AnsweredSweeper): hourly, plus once shortly after boot.
+  const runAnsweredSweep = () => {
+    if (!answeredSweeper) return
+    answeredSweeper
+      .run()
+      .then((result) => {
+        if (result && (result.closed.length > 0 || result.errors > 0)) {
+          console.log(
+            `✅ Proposals: closed ${result.closed.length} answered in chat (${result.judged} judged of ${result.scanned} pending, ${result.errors} errors)`
+          )
+        }
+      })
+      .catch((err) => console.error('[answered-sweep] failed:', err))
+  }
+  const answeredBootTimer = setTimeout(runAnsweredSweep, 5 * 60 * 1000)
+  const answeredTimer = setInterval(runAnsweredSweep, 60 * 60 * 1000)
 
   // Guard every external-channel call at boot with a timeout. When makurdi's
   // outbound network blips, Slack/Notion start() can hang indefinitely — and
@@ -977,6 +1029,37 @@ async function main() {
 
   // Start additional channels
   const { channels, slack: slackChannel, telegramUser } = buildChannels()
+  const gmailChannel = await buildGmailChannel()
+  if (gmailChannel) channels.push(gmailChannel)
+
+  // Who is who: drafted from the conversations the user takes part in.
+  // Started by POST /v1/circle-build; reads only what changed since last time.
+  const circleBuilder = circleLlm
+    ? new CircleBuilder({
+        db: contextStore.rawDb,
+        store: new CircleStore(contextStore.rawDb),
+        llm: circleLlm,
+        model: process.env.CIRCLE_MODEL?.trim() || LLM_MODEL_OPUS,
+        sources: [
+          ...(telegramUser ? [new TelegramCircleSource(telegramUser, { ownGroups: () => chatScope.ownChatIds() })] : []),
+          new SlackCircleSource(contextStore.rawDb),
+        ],
+        knownPeople: knownPeopleFrom(contextStore.rawDb),
+      })
+    : null
+  // Once a night it looks at the conversations that got new messages.
+  // CIRCLE_BUILD_HOUR_UTC picks the hour; -1 turns the nightly run off.
+  if (circleBuilder && CIRCLE_BUILD_HOUR_UTC >= 0) {
+    const timer = setInterval(
+      () => {
+        const last = circleBuilder.lastLookedAt()
+        const rested = !last || Date.now() - Date.parse(last) > 20 * 60 * 60 * 1000
+        if (rested && new Date().getUTCHours() === CIRCLE_BUILD_HOUR_UTC) void circleBuilder.start()
+      },
+      20 * 60 * 1000
+    )
+    timer.unref?.()
+  }
   for (const ch of channels) {
     try {
       await withTimeout(ch.start(), 15000, `channel ${ch.name} start`)
@@ -993,6 +1076,11 @@ async function main() {
     console.log(`🤖 agents: Telegram access is ${access.status} (${access.scope})`)
   } else if (telegramUser) {
     console.warn('🤖 agents: Telegram access not offered — the user-account client did not start')
+  }
+  const assistantGroup = assistantChat(agentRunStore)
+  if (assistantGroup) {
+    const access = agentRunStore.seedAccess(assistantAccess(assistantGroup))
+    console.log(`🤖 agents: assistant chat "${assistantGroup.title}" is ${access.status}`)
   }
 
   // Restore session workspaces pushed by the browser extension on a previous
@@ -1013,6 +1101,19 @@ async function main() {
         console.warn(`[slack] saved session for ${rec.teamName} no longer valid (${reason})`)
       }
     }
+  }
+
+  // Slack for the inbox agents, once the saved sessions are back: reading in
+  // every polled workspace, posting where SLACK_SEND_TEAMS allows it and only
+  // behind a confirmation. A revoked row stays revoked.
+  const slackForAgents = slackChannel && SLACK_SEND_TEAMS.size > 0 ? slackChannel : null
+  if (slackForAgents) {
+    const access = agentRunStore.seedAccess(SLACK_ACCESS)
+    const live = slackForAgents.agentWorkspaces()
+    const posting = live.filter((w) => w.send).map((w) => w.teamName)
+    console.log(
+      `🤖 agents: Slack access is ${access.status} (${access.scope}); ${live.length} workspace(s) readable, posting in ${posting.length > 0 ? posting.join(', ') : 'none — no listed team has a working session'}`
+    )
   }
 
   // bot is constructed at module load above; nothing to do here.
@@ -1111,6 +1212,8 @@ async function main() {
           }
         : null,
       persons: personsProvider,
+      chatScope,
+      circleBuilder,
       onboarding: onboardingExtractor
         ? {
             mindwtr,
@@ -1154,7 +1257,17 @@ async function main() {
           }
         : null,
       agentConfig,
-      agentRuns: { store: agentRunStore, mindwtr, dailyBudgetUsd: AGENT_RUNS_DAILY_BUDGET_USD, dailyQuotaPct: AGENT_RUNS_DAILY_QUOTA_PCT, publicUrl: process.env.AI_SERVICE_PUBLIC_URL?.trim() || undefined, memory: agentRunsMemory, runnerToken: process.env.AGENT_RUNNER_TOKEN?.trim() || undefined, telegram: telegramUser ?? undefined },
+      agentRuns: { store: agentRunStore, sessions: agentSessionStore, sessionReviews: new SessionReviewStore(contextStore.rawDb), mindwtr, dailyBudgetUsd: AGENT_RUNS_DAILY_BUDGET_USD, dailyQuotaPct: AGENT_RUNS_DAILY_QUOTA_PCT, publicUrl: process.env.AI_SERVICE_PUBLIC_URL?.trim() || undefined, memory: agentRunsMemory, runnerToken: process.env.AGENT_RUNNER_TOKEN?.trim() || undefined, telegram: telegramUser ?? undefined, slack: slackForAgents ?? undefined,
+        assistant: telegramUser
+          ? {
+              account: telegramUser,
+              bot: {
+                username: async () => (await bot.api.getMe()).username,
+                send: async (chatId, text) => ({ messageId: (await bot.api.sendMessage(chatId, text)).message_id }),
+              },
+            }
+          : undefined,
+      },
     })
     http = server.serve()
     console.log(
@@ -1247,6 +1360,8 @@ async function main() {
     console.log('🛑 Shutting down...')
     clearInterval(purgeTimer)
     clearInterval(expiryTimer)
+    clearTimeout(answeredBootTimer)
+    clearInterval(answeredTimer)
     if (healthAlerter) healthAlerter.stop()
     if (dailySummaryTimer) clearInterval(dailySummaryTimer)
     if (proactiveTimer) clearInterval(proactiveTimer)

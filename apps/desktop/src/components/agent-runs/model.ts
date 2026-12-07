@@ -40,18 +40,78 @@ const YOU_ORDER: Partial<Record<AgentRunState, number>> = {
     done: 4,
 };
 
-/** Lane of a run: one whose access is being connected waits on an agent, not on the user. */
-export function laneOfRun(run: AgentRun): Lane | null {
-    return waitsOnProvision(run) ? 'queued' : laneOf(run.state);
+/**
+ * A review that has not ended after this long is taken for stuck, and the run
+ * goes to the user anyway: a reviewer that hangs must not hide finished work.
+ */
+export const REVIEW_STUCK_MS = 3 * 60_000;
+
+/** True while the QA reviewer is checking a finished run (and has not been at it for too long). */
+export function inReview(run: Pick<AgentRun, 'state' | 'review'>, nowMs: number = Date.now()): boolean {
+    const review = run.review;
+    if (run.state !== 'done' || review?.status !== 'pending' || !review.startedAt) return false;
+    const started = Date.parse(review.startedAt);
+    return Number.isFinite(started) && nowMs - started < REVIEW_STUCK_MS;
 }
 
-export function needsYou(runs: AgentRun[]): AgentRun[] {
+/**
+ * Lane of a run: one whose access is being connected waits on an agent, not on
+ * the user; one being reviewed is still being worked on.
+ */
+export function laneOfRun(run: AgentRun, nowMs: number = Date.now()): Lane | null {
+    if (waitsOnProvision(run)) return 'queued';
+    if (inReview(run, nowMs)) return 'running';
+    return laneOf(run.state);
+}
+
+/** What a task card shows about the agent that has the task. */
+export interface TaskRunMark {
+    runId: string;
+    state: AgentRunState;
+    lane: Lane;
+}
+
+/**
+ * The open run of every task, by task id. Marks that did not change keep their
+ * identity from `prev`, so a card re-renders only when its own run moves.
+ */
+export function taskRunMarks(runs: AgentRun[], prev: ReadonlyMap<string, TaskRunMark> = new Map()): Map<string, TaskRunMark> {
+    const next = new Map<string, TaskRunMark>();
+    for (const run of runs) {
+        if (run.kind === 'provision') continue;
+        const lane = laneOfRun(run);
+        if (!lane) continue;
+        const was = prev.get(run.taskId);
+        next.set(
+            run.taskId,
+            was && was.runId === run.id && was.state === run.state && was.lane === lane ? was : { runId: run.id, state: run.state, lane },
+        );
+    }
+    return next;
+}
+
+export function needsYou(runs: AgentRun[], nowMs: number = Date.now()): AgentRun[] {
     return runs
-        .filter((r) => laneOfRun(r) === 'you')
+        .filter((r) => laneOfRun(r, nowMs) === 'you')
         .sort(
             (a, b) =>
                 (YOU_ORDER[a.state] ?? 9) - (YOU_ORDER[b.state] ?? 9) || a.updatedAt.localeCompare(b.updatedAt),
         );
+}
+
+/**
+ * Identifies one stop of a run. "Later" on a decision is remembered by this
+ * key, so the same run asking again after an answer comes back to the front.
+ */
+export function stopKey(run: AgentRun): string {
+    return `${run.id}:${run.updatedAt}`;
+}
+
+/** The decision queue with the ones put off for later moved to the end, in the order they were put off. */
+export function decisionQueue(runs: AgentRun[], later: readonly string[], nowMs: number = Date.now()): AgentRun[] {
+    const waiting = needsYou(runs, nowMs);
+    const rank = (r: AgentRun) => later.indexOf(stopKey(r));
+    return [...waiting.filter((r) => rank(r) < 0), ...waiting.filter((r) => rank(r) >= 0).sort((a, b) => rank(a) - rank(b))];
 }
 
 /** Active time of a run; a turn in flight keeps counting against the server clock. */
@@ -67,6 +127,44 @@ export function formatElapsed(ms: number): string {
     const m = Math.floor((total % 3600) / 60);
     const s = total % 60;
     return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/** What a parked run needs from the user, in a word or two. */
+export function needLabel(run: AgentRun): string {
+    if (run.pending?.kind === 'secret') return 'нужен ключ';
+    if (run.pending?.kind === 'oauth') return 'нужен вход';
+    if (run.pending?.kind === 'access') return 'нужен доступ';
+    if (run.state === 'question') return 'вопрос';
+    return STATE_LABEL[run.state];
+}
+
+/** How long a parked run has been waiting for the user. */
+export function waitedLabel(run: AgentRun, serverNowMs: number): string {
+    const min = Math.floor(Math.max(0, serverNowMs - Date.parse(run.updatedAt)) / 60_000);
+    if (min < 1) return 'только что';
+    if (min < 60) return `ждёт ${min} мин`;
+    const h = Math.floor(min / 60);
+    if (h < 24) return min % 60 ? `ждёт ${h} ч ${min % 60} мин` : `ждёт ${h} ч`;
+    return `ждёт ${Math.floor(h / 24)} дн`;
+}
+
+/** Working time taken for usual until enough runs have finished to measure it. */
+export const USUAL_RUN_FALLBACK_MS = 6 * 60_000;
+
+/**
+ * The time ring of a working run: the share of the usual working time that has
+ * passed. Past the usual time the ring starts a second lap in the "over" colour.
+ */
+export function timeRing(elapsed: number, usual: number): { part: number; over: boolean } {
+    if (usual <= 0) return { part: 0, over: false };
+    const laps = Math.max(0, elapsed) / usual;
+    return laps <= 1 ? { part: laps, over: false } : { part: Math.min(1, laps - 1), over: true };
+}
+
+/** "обычно около 6 мин" — the usual working time in words. */
+export function usualLabel(usual: number): string {
+    const min = Math.max(1, Math.round(usual / 60_000));
+    return `обычно около ${min} мин`;
 }
 
 export function formatUsd(n: number): string {
@@ -228,7 +326,10 @@ export function changeRows(run: AgentRun): Array<[string, string]> {
     if (!c) return [];
     const rows: Array<[string, string]> = [];
     if (c.title) rows.push(['Заголовок', c.title]);
-    if (c.status) rows.push(['Статус', `Inbox → ${STATUS_LABEL[c.status] ?? c.status}`]);
+    const from = run.taskStatus ?? 'inbox';
+    if (c.status && c.status !== from) {
+        rows.push(['Статус', `${STATUS_LABEL[from] ?? from} → ${STATUS_LABEL[c.status] ?? c.status}`]);
+    }
     if (c.project) rows.push(['Проект', c.project]);
     if (c.contexts?.length) rows.push(['Контексты', c.contexts.join(', ')]);
     if (c.addTags?.length) rows.push(['Теги', c.addTags.join(', ')]);

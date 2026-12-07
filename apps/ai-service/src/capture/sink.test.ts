@@ -57,6 +57,36 @@ describe('createCaptureSink', () => {
     store.close()
   })
 
+  it('mail: a letter goes to the batcher; bulk and deleted mail is stored without a task or fact search', async () => {
+    const mindwtr = { createTask: mock() } as unknown as MindwtrClient
+    const store = ContextStore.open({ dbPath: join(dir, 'cs.db') })
+    const enqueue = mock()
+    const live = mock().mockResolvedValue({ inserted: true, duplicate: false, extraction: null, factIdsInserted: [] })
+    const capture = createCaptureSink({
+      mindwtr,
+      contextStore: store,
+      commitmentBatcher: { enqueue } as unknown as NonNullable<Parameters<typeof createCaptureSink>[0]['commitmentBatcher']>,
+      memoryIngest: { live } as unknown as NonNullable<Parameters<typeof createCaptureSink>[0]['memoryIngest']>,
+    })
+    const mail = (text: string, meta: Record<string, unknown>): CapturedItem =>
+      makeItem({ text, sourceChannel: 'email', sourceMeta: { app: 'Gmail', ...meta } })
+
+    await capture(mail('Subject: Contract\n\nPlease sign by Friday', {}))
+    expect(enqueue).toHaveBeenCalledTimes(1)
+    expect(live.mock.calls[0]![0]).toMatchObject({ source: 'email', app: 'Gmail', skipExtraction: false })
+
+    await capture(mail('Subject: Sale\n\n50% off everything today', { bulk: true }))
+    await capture(mail('Subject: Old thread\n\nPlease call me back', { trashed: true }))
+    expect(enqueue).toHaveBeenCalledTimes(1)
+    expect(live).toHaveBeenCalledTimes(3)
+    expect(live.mock.calls[1]![0]).toMatchObject({ skipExtraction: true })
+    expect(live.mock.calls[2]![0]).toMatchObject({ skipExtraction: true })
+
+    expect(mindwtr.createTask).not.toHaveBeenCalled()
+    expect(store.size()).toBe(3)
+    store.close()
+  })
+
   it('L2 dedup: duplicate push capture skips Mindwtr task creation', async () => {
     const mindwtr = {
       createTask: mock().mockResolvedValue({ id: 't1', title: 'X' }),

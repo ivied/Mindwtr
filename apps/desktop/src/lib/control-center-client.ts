@@ -7,11 +7,12 @@
  * task store (client-side), not this endpoint.
  */
 
+import { aiServiceToken } from './web-session';
+
 const BASE_URL = String(import.meta.env.VITE_AI_SERVICE_URL ?? '').replace(/\/$/, '');
-const TOKEN = String(import.meta.env.VITE_AI_SERVICE_TOKEN ?? '').trim();
 
 export function isControlCenterAvailable(): boolean {
-  return Boolean(BASE_URL && TOKEN);
+  return Boolean(BASE_URL && aiServiceToken());
 }
 
 export interface HealthComponent { ok: boolean; detail?: string }
@@ -37,11 +38,11 @@ export interface DashboardStatus {
 }
 
 export async function getDashboardStatus(signal?: AbortSignal): Promise<DashboardStatus> {
-  if (!BASE_URL || !TOKEN) {
+  if (!BASE_URL || !aiServiceToken()) {
     throw new Error('AI Service is not configured (VITE_AI_SERVICE_URL/TOKEN missing)');
   }
   const res = await fetch(`${BASE_URL}/v1/status/dashboard`, {
-    headers: { Authorization: `Bearer ${TOKEN}` },
+    headers: { Authorization: `Bearer ${aiServiceToken()}` },
     signal,
   });
   if (!res.ok) throw new Error(`dashboard status ${res.status}`);
@@ -55,10 +56,10 @@ export interface SourcePulse {
 
 /** New events per bucket since `since` — for literal on-arrival flow. */
 export async function getSourcePulse(since: string | null, signal?: AbortSignal): Promise<SourcePulse> {
-  if (!BASE_URL || !TOKEN) throw new Error('AI Service is not configured');
+  if (!BASE_URL || !aiServiceToken()) throw new Error('AI Service is not configured');
   const q = since ? `?since=${encodeURIComponent(since)}` : '';
   const res = await fetch(`${BASE_URL}/v1/status/source-pulse${q}`, {
-    headers: { Authorization: `Bearer ${TOKEN}` },
+    headers: { Authorization: `Bearer ${aiServiceToken()}` },
     signal,
   });
   if (!res.ok) throw new Error(`source-pulse ${res.status}`);
@@ -67,10 +68,10 @@ export async function getSourcePulse(since: string | null, signal?: AbortSignal)
 
 /** Control-plane: flip the capture pause switch (Phase 3). */
 export async function setCapturePaused(paused: boolean): Promise<{ capturePaused: boolean }> {
-  if (!BASE_URL || !TOKEN) throw new Error('AI Service is not configured');
+  if (!BASE_URL || !aiServiceToken()) throw new Error('AI Service is not configured');
   const res = await fetch(`${BASE_URL}/v1/agent-config`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}` },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aiServiceToken()}` },
     body: JSON.stringify({ capturePaused: paused }),
   });
   if (!res.ok) throw new Error(`agent-config ${res.status}`);

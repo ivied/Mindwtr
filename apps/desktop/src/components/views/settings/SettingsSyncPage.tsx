@@ -1,4 +1,5 @@
 import { SyncConfigurationSection } from './sync/SyncConfigurationSection';
+import { WebAccountSection } from './sync/WebAccountSection';
 import { SyncStatusSection } from './sync/SyncStatusSection';
 import type { SettingsSyncPageProps } from './sync/types';
 import { isValidHttpUrl } from './sync/sync-page-utils';
@@ -44,6 +45,7 @@ export function SettingsSyncPage(props: SettingsSyncPageProps) {
 
     return (
         <div className="space-y-8">
+            <WebAccountSection />
             <SyncConfigurationSection
                 {...props}
                 isMacOS={isMacOS}

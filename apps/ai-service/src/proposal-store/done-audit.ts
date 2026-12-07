@@ -31,7 +31,7 @@ export interface CardVerdict {
 
 // No property named `title` / `format` / `default` — the LLM router silently
 // drops those (see proposer.ts).
-const AUDIT_TOOL = {
+export const AUDIT_TOOL = {
   type: 'function',
   function: {
     name: 'judge_completion',
@@ -148,24 +148,41 @@ export async function judgeProposalDone(
     max_tokens: 1200,
   })
 
-  const args = response.choices[0]?.message?.tool_calls?.[0]?.function.arguments
-  let parsed: Record<string, unknown> = {}
-  try {
-    parsed = args ? JSON.parse(args) : {}
-  } catch {
-    /* leave empty — falls through to unclear */
-  }
-
-  const verdict = (['done', 'not_done', 'unclear'] as const).includes(
-    parsed.verdict as 'done' | 'not_done' | 'unclear'
+  const { verdict, confidence, evidence, reasoning } = parseJudgement(
+    response.choices[0]?.message?.tool_calls?.[0]?.function.arguments
   )
-    ? (parsed.verdict as 'done' | 'not_done' | 'unclear')
-    : 'unclear'
 
   return {
     id: proposal.id,
     title,
     createdAt: proposal.createdAt,
+    verdict,
+    confidence,
+    evidence,
+    reasoning,
+  }
+}
+
+export interface Judgement {
+  verdict: 'done' | 'not_done' | 'unclear'
+  confidence: number
+  evidence: string
+  reasoning: string
+}
+
+/** Read the judge_completion tool arguments. Anything unreadable is `unclear`. */
+export function parseJudgement(args: string | undefined): Judgement {
+  let parsed: Record<string, unknown> = {}
+  try {
+    parsed = args ? JSON.parse(args) : {}
+  } catch {
+  }
+  const verdict = (['done', 'not_done', 'unclear'] as const).includes(
+    parsed.verdict as Judgement['verdict']
+  )
+    ? (parsed.verdict as Judgement['verdict'])
+    : 'unclear'
+  return {
     verdict,
     confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0,
     evidence: typeof parsed.evidence_quote === 'string' ? parsed.evidence_quote : '',
